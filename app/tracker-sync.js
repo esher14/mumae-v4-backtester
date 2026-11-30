@@ -114,7 +114,7 @@
 
   const supported = () => typeof root.showOpenFilePicker === 'function' && typeof root.showSaveFilePicker === 'function' && 'indexedDB' in root;
   const PICK = { types: [{ description: '무매 기록장 동기화 파일', accept: { 'application/json': ['.json'] } }] };
-  async function pickNew() { return root.showSaveFilePicker(Object.assign({ suggestedName: 'mubae-tracker.json', id: 'mubae-sync' }, PICK)); }
+  async function pickNew() { return root.showSaveFilePicker(Object.assign({ suggestedName: 'mumae-tracker.json', id: 'mubae-sync' }, PICK)); }
   async function pickExisting() { const [h] = await root.showOpenFilePicker(Object.assign({ multiple: false, id: 'mubae-sync' }, PICK)); return h; }
   async function permission(h, ask) {
     const o = { mode: 'readwrite' };
