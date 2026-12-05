@@ -152,6 +152,221 @@ def make_orders(st: State, cfg: Config, tick: float, sma5: float, capital: float
     return o
 
 
+# ---------------------------------------------------------------------------
+# 하루 처리: "어제 상태 + 오늘 주문표 + 오늘 체결 → 오늘 상태"
+#   - judge_fills: 가격(종가·고가)으로 체결을 가정한다(백테스트용).
+#   - apply_day : 체결 목록을 상태에 반영한다. 가정한 체결이든 실제 체결(기록장·봇)이든 같은 함수를 쓴다.
+# 체결 역할 이름은 기록장(app/tracker-core.js ROLES)과 같다.
+# ---------------------------------------------------------------------------
+BUY_ROLES = ("first", "starBuy", "avgBuy", "tierBuy", "revBuy", "manualBuy")
+SELL_ROLES = ("limitSell", "mocSell", "quarterSell", "revSell", "manualSell")  # 처리 순서(매도 먼저)
+MANUAL_ROLES = ("manualBuy", "manualSell")  # 전략 밖 매매: 보유·평단·잔금만 바뀌고 T는 그대로
+ALLOWED_ROLES = {  # 주문표 종류별로 나올 수 있는 전략 체결
+    "FIRST": {"first"},
+    "FRONT": {"starBuy", "avgBuy", "tierBuy", "quarterSell", "limitSell"},
+    "BACK": {"starBuy", "tierBuy", "quarterSell", "limitSell"},
+    "REV_FIRST": {"mocSell"},
+    "REV_EXHAUST": {"mocSell"},
+    "REV": {"revBuy", "tierBuy", "revSell"},
+}
+_SELL_EVENT = {"limitSell": "지정가매도", "mocSell": "MOC매도", "quarterSell": "LOC매도(쿼터매도)",
+               "revSell": "LOC매도(별지점 매도)", "manualSell": "기타매도"}
+
+
+@dataclass
+class Fill:
+    role: str     # BUY_ROLES / SELL_ROLES 중 하나
+    qty: int      # 가정 체결에서는 잔금 한도로 0이 될 수 있다(그래도 T 증가분 판정에는 들어간다: 엔진 규칙)
+    price: float
+
+
+@dataclass
+class DayResult:
+    fills: list
+    events: list
+    realized: float
+    fee_buy: float
+    fee_sell: float
+    bought: int               # 전략 매수 수량 합계
+    sold_limit: bool
+    sold_loc: bool
+    sold_moc: bool
+    cycle_start: bool
+    cycle_end: bool
+    reverse_entry: bool
+    blocked_exit: bool
+
+
+def judge_fills(st: State, o: Orders, cfg: Config, close: float, high: float) -> list[Fill]:
+    """종가·고가로 그날 체결을 가정한다(백테스트 체결 가정). 상태는 바꾸지 않는다."""
+    C = close
+    fills: list[Fill] = []
+    shares, cash = st.shares, st.cash
+    # 1) 장중 지정가 매도
+    if o.limit_sell and o.limit_sell[1] > 0 and high >= o.limit_sell[0]:
+        p, q = o.limit_sell
+        q = min(q, shares)
+        fills.append(Fill("limitSell", q, p))
+        shares -= q
+        cash += q * p
+    # 2) 종가 MOC / LOC 매도
+    if o.moc_sell > 0 and shares > 0:
+        q = min(o.moc_sell, shares)
+        fills.append(Fill("mocSell", q, C))
+        shares -= q
+        cash += q * C
+    sold_loc = False
+    for p, q, _lab in o.loc_sells:
+        if q > 0 and shares > 0 and C >= p:
+            q = min(q, shares)
+            fills.append(Fill("revSell" if o.kind == "REV" else "quarterSell", q, C))
+            shares -= q
+            cash += q * C
+            sold_loc = True
+    # 3) 종가 LOC 매수 (LOC 매도가 체결된 날은 없음)
+    if sold_loc or o.kind in ("REV_FIRST", "REV_EXHAUST"):
+        return fills
+    buys: list[Fill] = []
+    for k, (p, q, _inc, _lab) in enumerate(o.buys):
+        if q > 0 and C <= p:
+            buys.append(Fill("revBuy" if o.kind == "REV" else ("starBuy" if k == 0 else "avgBuy"), q, C))
+    if o.tier_amt > 0 and C <= o.tier_amt / (o.tier_base + 1):
+        buys.append(Fill("first" if o.kind == "FIRST" else "tierBuy", math.floor(o.tier_amt / C) - o.tier_base, C))
+    total = sum(f.qty for f in buys)
+    affordable = math.floor(cash / (C * (1 + cfg.fee_rate))) if C > 0 else 0
+    room = max(0, min(total, affordable))
+    for f in buys:  # 잔금이 모자라면 뒤쪽 주문부터 줄인다
+        f.qty = min(f.qty, room)
+        room -= f.qty
+    return fills + buys
+
+
+def apply_day(st: State, o: Orders, cfg: Config, fills: list[Fill], close: float,
+              fee_override: dict | None = None) -> DayResult:
+    """그날 체결(fills)을 상태(st)에 반영하고 T·모드·사이클 종료를 갱신한다.
+
+    o는 그날 아침 주문표(make_orders 결과). fee_override={"buy": x, "sell": y}는 실제 수수료를 넣을 때.
+    규칙으로 처리할 수 없는 체결(주문표에 없는 역할, 보유보다 많은 매도 등)은 ValueError를 낸다.
+    """
+    n, tgt = cfg.n, cfg.target_pct()
+    allowed = ALLOWED_ROLES[o.kind]
+    for f in fills:
+        if f.role not in allowed and f.role not in MANUAL_ROLES:
+            raise ValueError(f"{o.kind} 주문표에 없는 체결 역할: {f.role}")
+        if f.qty < 0 or (f.qty > 0 and not f.price > 0):
+            raise ValueError(f"잘못된 체결: {f}")
+    events: list[str] = []
+    realized = 0.0
+    gross_buy = gross_sell = 0.0
+    sold_limit = sold_loc = sold_moc = sold_any = False
+    applied: list[Fill] = []
+
+    # 1) 매도 먼저(지정가 → MOC → LOC → 기타)
+    for f in sorted((f for f in fills if f.role in SELL_ROLES), key=lambda f: SELL_ROLES.index(f.role)):
+        if f.qty <= 0:
+            continue
+        if f.qty > st.shares:
+            raise ValueError(f"보유({st.shares}주)보다 많은 매도: {f}")
+        q, p = f.qty, f.price
+        gross = q * p
+        st.cash += gross
+        gross_sell += gross
+        realized += q * (p - st.avg)
+        st.shares -= q
+        if st.shares == 0:
+            st.avg = 0.0
+        sold_any = True
+        sold_limit |= f.role == "limitSell"
+        sold_moc |= f.role == "mocSell"
+        sold_loc |= f.role in ("quarterSell", "revSell")
+        events.append(f"{_SELL_EVENT[f.role]} {q}@{p:.2f}")
+        applied.append(f)
+
+    # 2) 매수: 전략 매수는 가격별로 묶어 한 번에(같은 종가 LOC면 한 번), 기타 매수는 그다음
+    bought, t_inc = 0, 0.0
+    groups: dict[float, int] = {}
+    manual_buys = []
+    for f in fills:
+        if f.role not in BUY_ROLES:
+            continue
+        if f.role == "manualBuy":
+            if f.qty > 0:
+                manual_buys.append(f)
+            continue
+        if f.role == "starBuy":
+            t_inc += 0.5 if o.kind == "FRONT" else 1.0
+        elif f.role == "avgBuy":
+            t_inc += 0.5
+        if f.qty > 0:
+            groups[f.price] = groups.get(f.price, 0) + f.qty
+            applied.append(f)
+    for p, q in list(groups.items()) + [(f.price, f.qty) for f in manual_buys]:
+        cost = q * p
+        st.avg = (st.avg * st.shares + cost) / (st.shares + q)
+        st.shares += q
+        st.cash -= cost  # 수수료는 그날 합계로 따로 뺀다
+        gross_buy += cost
+    for p, q in groups.items():
+        bought += q
+        events.append(f"LOC매수 {q}@{p:.2f}")
+    for f in manual_buys:
+        events.append(f"기타매수 {f.qty}@{f.price:.2f}")
+        applied.append(f)
+
+    # 3) 그날 매수·매도별 합계로 수수료 정산(평단 제외, 잔금·실현손익에 반영)
+    ov = fee_override or {}
+    fee_b = float(ov["buy"]) if ov.get("buy") is not None else day_fee(gross_buy, "buy", cfg.fee_rate, cfg.sec_rate)
+    fee_s = float(ov["sell"]) if ov.get("sell") is not None else day_fee(gross_sell, "sell", cfg.fee_rate, cfg.sec_rate)
+    st.cash -= fee_b + fee_s
+    realized -= fee_b + fee_s
+
+    # 4) T 갱신
+    cycle_start = False
+    if o.kind == "FIRST":
+        if bought > 0:
+            st.T = 1.0
+            st.mode = NORMAL
+            cycle_start = True
+    elif o.kind in ("FRONT", "BACK"):
+        if bought > 0 and t_inc == 0.0:
+            t_inc = 1.0  # 본 주문 수량이 0이고 추가 1주만 체결된 경우
+        if sold_limit:
+            st.T = st.T * 0.25 + t_inc       # 지정가 매도 후 LOC 매수: x0.25 + 1 / +0.5
+        elif sold_loc:
+            st.T = st.T * 0.75 + t_inc       # 쿼터매도(가정 체결에서는 같은 날 매수 없음 → t_inc=0)
+        else:
+            st.T += t_inc
+    else:  # 리버스
+        if sold_moc or sold_loc:
+            st.T *= (1 - 2.0 / n)            # 20분할 x0.9, 40분할 x0.95
+        if bought > 0:
+            st.T += (n - st.T) * 0.25
+        if o.kind == "REV_FIRST":
+            st.rev_first = False
+
+    # 5) 모드 전환 / 사이클 종료
+    cycle_end = reverse_entry = blocked_exit = False
+    if st.shares == 0 and o.kind != "FIRST" and sold_any:
+        cycle_end = True
+        st.T, st.mode, st.rev_first = 0.0, NORMAL, False
+        events.append("사이클 종료")
+    elif st.shares > 0:
+        if st.mode == NORMAL and st.T > n - 1:
+            st.mode, st.rev_first = REVERSE, True
+            reverse_entry = True
+            events.append("리버스 진입")
+        elif st.mode == REVERSE and close > st.avg * (1 - tgt / 100.0):
+            if st.T > n - 1:
+                blocked_exit = True
+                events.append("리버스 종료조건 충족했으나 T>n-1로 유지")
+            else:
+                st.mode = NORMAL
+                events.append("리버스 종료→일반모드")
+
+    return DayResult(applied, events, realized, fee_b, fee_s, bought, sold_limit, sold_loc, sold_moc,
+                     cycle_start, cycle_end, reverse_entry, blocked_exit)
+
+
 @dataclass
 class Result:
     config: Config
@@ -181,26 +396,6 @@ def run(cfg: Config, bars: list[Bar], keep_daily: bool = True) -> Result:
            "tick_exempt_days": 0}
     max_T = 0.0
 
-    gross_day = {"buy": 0.0, "sell": 0.0}
-
-    def buy(q: int, price: float):
-        cost = q * price
-        st.avg = (st.avg * st.shares + cost) / (st.shares + q)
-        st.shares += q
-        st.cash -= cost  # 수수료는 그날 합계로 따로 뺀다
-        gross_day["buy"] += cost
-
-    def sell(q: int, price: float) -> float:
-        q = min(q, st.shares)
-        gross = q * price
-        st.cash += gross
-        gross_day["sell"] += gross
-        pnl = q * (price - st.avg)
-        st.shares -= q
-        if st.shares == 0:
-            st.avg = 0.0
-        return pnl
-
     for i in range(max(0, i_start - 5), i_end + 1):
         b = bars[i]
         if b.split != 1.0:  # 액면분할: 장 시작 전 수량/평단/과거 종가 보정
@@ -222,101 +417,30 @@ def run(cfg: Config, bars: list[Bar], keep_daily: bool = True) -> Result:
         o = make_orders(st, cfg, tick, sma5, capital)
         mode_before, T_before = st.mode, st.T
         C = b.close
-        events, realized = [], 0.0
-        gross_day = {"buy": 0.0, "sell": 0.0}
-        sold_limit = sold_loc = sold_moc = False
 
-        # 1) 장중 지정가 매도
-        if o.limit_sell and o.limit_sell[1] > 0 and b.high >= o.limit_sell[0]:
-            p, q = o.limit_sell
-            realized += sell(q, p)
-            sold_limit = True
-            events.append(f"지정가매도 {q}@{p:.2f}")
-        # 2) 종가 MOC / LOC 매도
-        if o.moc_sell > 0 and st.shares > 0:
-            q = min(o.moc_sell, st.shares)
-            realized += sell(q, C)
-            sold_moc = True
-            events.append(f"MOC매도 {q}@{C:.2f}")
-        for p, q, lab in o.loc_sells:
-            if q > 0 and st.shares > 0 and C >= p:
-                q = min(q, st.shares)
-                realized += sell(q, C)
-                sold_loc = True
-                events.append(f"LOC매도({lab}) {q}@{C:.2f}")
-        # 3) 종가 LOC 매수 (LOC 매도가 체결된 날은 없음)
-        bought, t_inc = 0, 0.0
-        if not sold_loc and o.kind not in ("REV_FIRST", "REV_EXHAUST"):
-            for p, q, inc, lab in o.buys:
-                if q > 0 and C <= p:
-                    bought += q
-                    t_inc += inc or 0.0
-            if o.tier_amt > 0 and C <= o.tier_amt / (o.tier_base + 1):
-                bought += math.floor(o.tier_amt / C) - o.tier_base
-            affordable = math.floor(st.cash / (C * (1 + fee))) if C > 0 else 0
-            bought = max(0, min(bought, affordable))
-            if bought > 0:
-                buy(bought, C)
-                events.append(f"LOC매수 {bought}@{C:.2f}")
-        # 3-1) 그날 매수·매도별 합계로 수수료 정산
-        fee_b = day_fee(gross_day["buy"], "buy", fee, sec)
-        fee_s = day_fee(gross_day["sell"], "sell", fee, sec)
-        st.cash -= fee_b + fee_s
-        realized -= fee_b + fee_s
-
-        # 4) T 갱신
-        if o.kind == "FIRST":
-            if bought > 0:
-                st.T = 1.0
-                st.mode = NORMAL
-                cyc = {"start": b.date, "start_capital": capital, "max_T": 1.0, "reverse_entries": 0,
-                       "days": 0, "peak": capital, "mdd": 0.0, "low_ret": 0.0}
-        elif o.kind in ("FRONT", "BACK"):
-            if bought > 0 and t_inc == 0.0:
-                t_inc = 1.0  # 본 주문 수량이 0이고 추가 1주만 체결된 경우
-            if sold_limit:
-                st.T = st.T * 0.25 + t_inc       # 지정가 매도 후 LOC 매수: x0.25 + 1 / +0.5
-            elif sold_loc:
-                st.T = st.T * 0.75               # 쿼터매도
-            else:
-                st.T += t_inc
-        else:  # 리버스
-            if (sold_moc or sold_loc):
-                st.T *= (1 - 2.0 / n)            # 20분할 x0.9, 40분할 x0.95
-            if bought > 0:
-                st.T += (n - st.T) * 0.25
-            if o.kind == "REV_EXHAUST":
-                cnt["exhaust_moc"] += 1
-            if o.kind == "REV_FIRST":
-                st.rev_first = False
-
-        # 5) 모드 전환 / 사이클 종료
-        cycle_end = (st.shares == 0 and o.kind != "FIRST" and (sold_limit or sold_loc or sold_moc))
-        if cycle_end:
+        # 1~5) 체결 가정 → 상태 반영(매도·매수·수수료·T·모드·사이클 종료)
+        res = apply_day(st, o, cfg, judge_fills(st, o, cfg, C, b.high), C)
+        events, realized = res.events, res.realized
+        if o.kind == "REV_EXHAUST":
+            cnt["exhaust_moc"] += 1
+        if res.cycle_start:
+            cyc = {"start": b.date, "start_capital": capital, "max_T": 1.0, "reverse_entries": 0,
+                   "days": 0, "peak": capital, "mdd": 0.0, "low_ret": 0.0}
+        if res.cycle_end:
             end_cash = st.cash
             cyc["days"] += 1
             cyc.update(end=b.date, end_cash=end_cash, profit=end_cash - cyc["start_capital"],
                        ret_pct=(end_cash / cyc["start_capital"] - 1) * 100, final_T=T_before)
             cycles.append(cyc)
             cyc = None
-            st.T, st.mode, st.rev_first = 0.0, NORMAL, False
             if not cfg.compound and st.cash > cfg.principal:
                 withdrawn += st.cash - cfg.principal
                 st.cash = cfg.principal
-            events.append("사이클 종료")
-        elif st.shares > 0:
-            if st.mode == NORMAL and st.T > n - 1:
-                st.mode, st.rev_first = REVERSE, True
-                cnt["reverse_entries"] += 1
-                cyc["reverse_entries"] += 1
-                events.append("리버스 진입")
-            elif st.mode == REVERSE and C > st.avg * (1 - tgt / 100.0):
-                if st.T > n - 1:
-                    cnt["blocked_exits"] += 1
-                    events.append("리버스 종료조건 충족했으나 T>n-1로 유지")
-                else:
-                    st.mode = NORMAL
-                    events.append("리버스 종료→일반모드")
+        if res.reverse_entry:
+            cnt["reverse_entries"] += 1
+            cyc["reverse_entries"] += 1
+        if res.blocked_exit:
+            cnt["blocked_exits"] += 1
 
         if mode_before == REVERSE:
             cnt["reverse_days"] += 1
