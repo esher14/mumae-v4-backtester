@@ -28,7 +28,7 @@
 python test_rules.py                                              # 규칙 검증
 python backtest.py --ticker TQQQ --n 20 --start 2020-01-01 --end 2023-12-31
 python sweep.py --horizon 3                                       # 종목 x 분할 x 시작월 스윕
-python replay_tracker.py 기록장백업.json                           # 기록장 실제 체결을 엔진으로 재계산해 기록장 값과 날마다 대조
+python replay_tracker.py 기록장백업.json                           # 기록장 실제 체결을 엔진으로 재계산해 기록장 값과 날마다 대조(가격은 사이트 배포본)
 ```
 
 엔진의 하루 처리는 `make_orders`(주문표) → `judge_fills`(가격으로 체결 가정) → `apply_day`(체결 반영·T·모드·사이클 종료)로 나뉩니다.

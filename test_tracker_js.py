@@ -7,7 +7,7 @@
 import math
 
 from mubae.engine import Config, State, apply_day, judge_fills, make_orders, run
-from replay_tracker import TOL, config_of, load_bars, replay_js, replay_py
+from replay_tracker import TOL, config_of, load_bars, price_csv, replay_js, replay_py
 
 CASES = [  # 리버스 진입·리버스 중 소진(MOC)·사이클 여러 번이 들어간 기간
     dict(ticker="SOXL", n=20, target=None, fee=0.0007, sec=0.0000206, start="2021-11-01", end="2023-06-30"),
@@ -63,7 +63,8 @@ def main():
         trackers.append(tr)
         eng.append(r)
         info.append((c, capped, bars))
-    js = replay_js({"version": 1, "trackers": trackers}, {c["ticker"] for c in CASES})
+    js = replay_js({"version": 1, "trackers": trackers},
+                   {t: price_csv(t, offline=True)[0] for t in {c["ticker"] for c in CASES}})
     if js is None:
         raise SystemExit("Edge를 찾지 못했습니다")
     fails = 0

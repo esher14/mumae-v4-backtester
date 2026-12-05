@@ -6,7 +6,8 @@
 - 날마다 보유·평단·잔금·T·모드를 기록장 계산부(app/tracker-core.js, Edge 헤드리스로 실행)의 값과 비교한다.
 - 그날 가격으로 엔진이 가정한 체결(judge_fills)과 실제 체결 수량도 나란히 보여 준다(다르면 '가정≠실제').
 - 규칙으로 처리할 수 없는 기록(주문표에 없는 체결 역할, 보유보다 많은 매도 등)을 만나면 그 종목은 멈추고 오류를 낸다.
-- 가격은 기록장과 같은 app/data/<티커>.csv 를 쓴다. 최신 가격이 필요하면 먼저 python scripts/fetch_prices.py.
+- 가격은 기록장 앱이 쓰는 것과 같은, 사이트에 배포된 가격(GitHub Actions가 매일 갱신)을 받아 쓴다.
+  받지 못하면 저장소의 app/data(비상용 사본, 최근 날짜가 빠질 수 있음)로 대신하고 알린다. --offline 이면 처음부터 app/data.
 - 결과는 화면에만 출력한다(실계좌 숫자를 파일로 남기지 않는다).
 """
 from __future__ import annotations
@@ -19,6 +20,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import urllib.request
 from pathlib import Path
 
 from mubae.data import Bar
@@ -28,12 +30,33 @@ from mubae.engine import (BUY_ROLES, NORMAL, REVERSE, SELL_ROLES, Config, Fill, 
 ROOT = Path(__file__).resolve().parent
 EDGE = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
 TOL = {"cash": 0.005, "avg": 1e-6, "T": 1e-9}
+SITE_DATA = "https://esher14.github.io/mumae-v4-backtester/data"  # 기록장 앱이 읽는 가격
+
+
+def price_csv(ticker: str, offline: bool = False) -> tuple[str, str]:
+    """(CSV 텍스트, 출처 설명). 사이트 배포 가격을 먼저, 실패하면 저장소 app/data."""
+    t = ticker.upper()
+    if not offline:
+        try:
+            req = urllib.request.Request(f"{SITE_DATA}/{t}.csv", headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                text = r.read().decode("utf-8")
+            if text.startswith("date,"):
+                return text, "사이트 배포 가격"
+            raise ValueError("CSV 형식이 아님")
+        except Exception as e:  # 사이트를 못 받으면 저장소 사본으로
+            print(f"({t}: 사이트 가격을 받지 못해 저장소 app/data 사용, 최근 날짜가 빠질 수 있음: {e})")
+    return (ROOT / "app" / "data" / f"{t}.csv").read_text(encoding="utf-8"), "저장소 app/data"
+
+
+def parse_bars(text: str) -> list[Bar]:
+    return [Bar(x["date"], float(x["open"]), float(x["high"]), float(x["low"]), float(x["close"]),
+                float(x["split"] or 1)) for x in csv.DictReader(text.splitlines())]
 
 
 def load_bars(ticker: str) -> list[Bar]:
-    with (ROOT / "app" / "data" / f"{ticker.upper()}.csv").open(encoding="utf-8") as f:
-        return [Bar(x["date"], float(x["open"]), float(x["high"]), float(x["low"]), float(x["close"]),
-                    float(x["split"] or 1)) for x in csv.DictReader(f)]
+    """저장소 app/data(시험용, 네트워크 없이 같은 결과)."""
+    return parse_bars(price_csv(ticker, offline=True)[0])
 
 
 def _blank(v) -> bool:
@@ -122,11 +145,11 @@ def replay_py(tr: dict, bars: list[Bar]):
                          "revFirst": st.rev_first}}
 
 
-def replay_js(export: dict, tickers: set[str]) -> list | None:
-    """기록장 계산부(tracker-core.js)로 같은 내보내기를 재계산한 날짜별 상태. Edge가 없으면 None."""
+def replay_js(export: dict, csvs: dict[str, str]) -> list | None:
+    """기록장 계산부(tracker-core.js)로 같은 내보내기·같은 가격(csvs: 티커→CSV 텍스트)을 재계산한 날짜별 상태.
+    Edge가 없으면 None."""
     if not Path(EDGE).exists():
         return None
-    csvs = {t: (ROOT / "app" / "data" / f"{t}.csv").read_text(encoding="utf-8") for t in tickers}
     js = lambda x: json.dumps(x, ensure_ascii=False).replace("</", "<\\/")  # noqa: E731
     page = f"""<!doctype html><meta charset="utf-8"><pre id="out">pending</pre>
 <script>{(ROOT / "app" / "engine.js").read_text(encoding="utf-8")}</script>
@@ -179,13 +202,18 @@ def main():
     ap.add_argument("export", help="기록장 내보내기 JSON")
     ap.add_argument("--ticker", help="이 종목만")
     ap.add_argument("--no-js", action="store_true", help="기록장 계산부(JS) 대조 생략")
+    ap.add_argument("--offline", action="store_true", help="사이트 가격을 받지 않고 저장소 app/data 사용")
     a = ap.parse_args()
     export = json.loads(Path(a.export).read_text(encoding="utf-8-sig"))
     trackers = export.get("trackers") or []
     if not trackers:
         sys.exit("내보내기에 기록장이 없습니다")
-    tickers = {t["ticker"] for t in trackers}
-    js_all = None if a.no_js else replay_js(export, tickers)
+    csvs, bars = {}, {}
+    for t in sorted({t["ticker"] for t in trackers}):
+        csvs[t], src = price_csv(t, a.offline)
+        bars[t] = parse_bars(csvs[t])
+        print(f"{t} 가격: {src}, 마지막 {bars[t][-1].date}")
+    js_all = None if a.no_js else replay_js(export, csvs)
     if js_all is None and not a.no_js:
         print("(Edge를 찾지 못해 기록장 계산부 대조는 생략)")
 
@@ -201,7 +229,7 @@ def main():
             print("  기록장 경고:", *js_all[ti]["warnings"], sep="\n    ")
         n_days = n_bad = n_guess = 0
         try:
-            for d in replay_py(tr, load_bars(tr["ticker"])):
+            for d in replay_py(tr, bars[tr["ticker"]]):
                 n_days += 1
                 s = d["state"]
                 g = d["guess"]
