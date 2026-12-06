@@ -75,7 +75,7 @@ class Orders:
                 out.append(f"[LOC 매수] ${p:.2f} x {q}주 ({lab})")
         if self.tier_amt > 0:
             for k in range(1, n_tiers + 1):
-                out.append(f"[LOC 매수] ${self.tier_amt / (self.tier_base + k):.2f} x 1주 (추가)")
+                out.append(f"[LOC 매수] ${tier_price(self, k):.2f} x 1주 (추가)")
             out.append("  ... (추가 1주 주문 계속)")
         for p, q, lab in self.loc_sells:
             if q > 0:
@@ -94,6 +94,17 @@ def day_fee(gross: float, side: str, rate: float, sec: float) -> float:
     base_c = math.floor(gross * rate * 100 + 1e-7)
     tax_c = math.ceil(gross * sec * 100 - 1e-7) if side == "sell" and sec > 0 else 0
     return (base_c + tax_c) / 100
+
+
+def floor_cent(x: float) -> float:
+    """센트 미만 내림(부동소수 오차 보정 포함)."""
+    return math.floor(x * 100 + 1e-7) / 100
+
+
+def tier_price(o: "Orders", k: int) -> float:
+    """추가 1주 LOC(사다리) k번째 주문 가격. 체결 판정은 '종가 <= tier_amt/(tier_base+k)'이고 종가는 센트 단위이므로
+    센트 내림 가격이 판정과 정확히 같다(반올림하면 판정보다 비싼 가격에 1주가 더 체결될 수 있다)."""
+    return floor_cent(o.tier_amt / (o.tier_base + k))
 
 
 def _r(x: float, tick: float) -> float:

@@ -42,7 +42,7 @@
       const [a, b] = o.buys;
       if (a) rows.push({ role: 'starBuy', plan: `LOC 매수 $${a[0].toFixed(2)} × ${a[1]}주`, planQty: a[1], limit: a[0] });
       if (b) rows.push({ role: 'avgBuy', plan: `LOC 매수 $${b[0].toFixed(2)} × ${b[1]}주`, planQty: b[1], limit: b[0] });
-      rows.push({ role: 'tierBuy', plan: `추가 1주 LOC 매수 (첫 가격 $${(o.tierAmt / (o.tierBase + 1)).toFixed(2)}부터)`, tier: true });
+      rows.push({ role: 'tierBuy', plan: `추가 1주 LOC 매수 (첫 가격 $${E.tierPrice(o, 1).toFixed(2)}부터)`, tier: true });
       const [ls] = o.locSells;
       if (ls && ls[1] > 0) rows.push({ role: 'quarterSell', plan: `LOC 매도 $${ls[0].toFixed(2)} × ${ls[1]}주`, planQty: ls[1], limit: ls[0] });
       if (o.limitSell && o.limitSell[1] > 0) rows.push({ role: 'limitSell', plan: `지정가 매도 $${o.limitSell[0].toFixed(2)} × ${o.limitSell[1]}주`, planQty: o.limitSell[1], limit: o.limitSell[0], fixedPrice: true });
@@ -54,7 +54,7 @@
     }
     const [bb] = o.buys;
     if (bb) rows.push({ role: 'revBuy', plan: `LOC 매수 $${bb[0].toFixed(2)} × ${bb[1]}주`, planQty: bb[1], limit: bb[0] });
-    rows.push({ role: 'tierBuy', plan: `추가 1주 LOC 매수 (첫 가격 $${(o.tierAmt / (o.tierBase + 1)).toFixed(2)}부터)`, tier: true });
+    rows.push({ role: 'tierBuy', plan: `추가 1주 LOC 매수 (첫 가격 $${E.tierPrice(o, 1).toFixed(2)}부터)`, tier: true });
     const [rs] = o.locSells;
     if (rs && rs[1] > 0) rows.push({ role: 'revSell', plan: `LOC 매도 $${rs[0].toFixed(2)} × ${rs[1]}주`, planQty: rs[1], limit: rs[0] });
     return rows;

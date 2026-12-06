@@ -2,7 +2,7 @@
 import math
 
 from mubae.data import Bar
-from mubae.engine import Config, State, make_orders, run, star_pct, NORMAL, REVERSE
+from mubae.engine import Config, Orders, State, make_orders, run, star_pct, tier_price, NORMAL, REVERSE
 
 fails = 0
 
@@ -43,18 +43,31 @@ o = make_orders(st, cfg, 0.01, 0, 0)
 check("전반전 별지점", o.star, 78.12)
 check("전반전 별LOC", (round(o.buys[0][0], 2), o.buys[0][1]), (78.11, 3))
 check("전반전 평단LOC", (o.buys[1][0], o.buys[1][1]), (69.75, 4))
-check("전반전 추가1", round(o.tier_amt / (o.tier_base + 1), 2), 67.40)
-check("전반전 추가2", round(o.tier_amt / (o.tier_base + 2), 2), 59.91)
+check("전반전 추가1", tier_price(o, 1), 67.40)
+check("전반전 추가2", tier_price(o, 2), 59.91)
 
 # 5. 후반전 주문표: 별지점 59.55, 1회 약 568.5$ → 59.54x9, 56.85, 51.68, 47.37
 avg = 70.0
 P = (59.55 / avg - 1) * 100
 T = (15 - P) / 0.75
-st = State(cash=568.47 * (40 - T), shares=141, avg=avg, T=T)  # 56.85/51.68/47.37를 모두 만족하는 금액
+st = State(cash=568.5 * (40 - T), shares=141, avg=avg, T=T)  # 예시의 1회 약 568.5$ (사다리 가격은 센트 내림)
 o = make_orders(st, cfg, 0.01, 0, 0)
 check("후반전 kind", o.kind, "BACK")
 check("후반전 별LOC", (round(o.buys[0][0], 2), o.buys[0][1]), (59.54, 9))
-check("후반전 추가", [round(o.tier_amt / (o.tier_base + k), 2) for k in (1, 2, 3)], [56.85, 51.68, 47.37])
+check("후반전 추가", [tier_price(o, k) for k in (1, 2, 3)], [56.85, 51.68, 47.37])
+
+# 5-1. 사다리 가격(센트 내림)이 체결 판정과 정확히 같은지: 센트 단위 종가 C에 대해
+#      'C <= tier_amt/(tier_base+k)'(엔진 판정) == 'C <= 표시 가격'(증권사 LOC)
+mismatch = 0
+for amt in (539.2, 568.5, 150.0, 617.89, 1234.56, 99.99):
+    for base in (0, 3, 7, 9, 12):
+        o_t = Orders(kind="BACK", amt=amt, tier_amt=amt, tier_base=base)
+        for k in (1, 2, 3, 4, 5):
+            exact, shown = amt / (base + k), tier_price(o_t, k)
+            for c in range(int(exact * 100) - 3, int(exact * 100) + 4):
+                C = c / 100
+                mismatch += (C <= exact) != (C <= shown)
+check("사다리 센트 내림 = 체결 판정", mismatch, 0)
 # 매도표: 141개 → LOC 35개, 지정가 106개
 check("쿼터매도 수량", o.loc_sells[0][1], 35)
 check("지정가 수량", o.limit_sell[1], 106)

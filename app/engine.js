@@ -30,6 +30,11 @@
     const taxC = side === 'sell' && sec > 0 ? Math.ceil(gross * sec * 100 - 1e-7) : 0;
     return (baseC + taxC) / 100;
   }
+  // 센트 미만 내림(부동소수 오차 보정 포함)
+  function floorCent(x) { return Math.floor(x * 100 + 1e-7) / 100; }
+  // 추가 1주 LOC(사다리) k번째 주문 가격. 판정은 '종가 <= tierAmt/(tierBase+k)'이고 종가는 센트 단위라
+  // 센트 내림 가격이 판정과 정확히 같다(반올림하면 판정보다 비싼 가격에 1주가 더 체결될 수 있다).
+  function tierPrice(o, k) { return floorCent(o.tierAmt / (o.tierBase + k)); }
   function rnd(x, tick) { return tick > 0 ? Math.round(x * 100) / 100 : Math.round(x * 10000) / 10000; }
 
   function makeOrders(st, cfg, tick, sma5, capital) {
@@ -78,7 +83,7 @@
     }
     for (const [p, q, , lab] of o.buys) if (q > 0) out.push(`[LOC 매수] $${p.toFixed(2)} × ${q}주 (${lab})`);
     if (o.tierAmt > 0) {
-      for (let k = 1; k <= nTiers; k++) out.push(`[LOC 매수] $${(o.tierAmt / (o.tierBase + k)).toFixed(2)} × 1주 (추가)`);
+      for (let k = 1; k <= nTiers; k++) out.push(`[LOC 매수] $${tierPrice(o, k).toFixed(2)} × 1주 (추가)`);
       out.push('… 추가 1주 주문 계속');
     }
     for (const [p, q, lab] of o.locSells) if (q > 0) out.push(`[LOC 매도] $${p.toFixed(2)} × ${q}주 (${lab})`);
@@ -263,5 +268,5 @@
     return { cfg, stats, cycles, daily, nextOrders, state: Object.assign({}, st) };
   }
 
-  root.MubaeEngine = { DEFAULT_TARGET, dayFee, parseCSV, targetPct, starPct, makeOrders, orderLines, run };
+  root.MubaeEngine = { DEFAULT_TARGET, dayFee, parseCSV, targetPct, starPct, makeOrders, orderLines, run, floorCent, tierPrice };
 })(typeof window !== 'undefined' ? window : globalThis);
