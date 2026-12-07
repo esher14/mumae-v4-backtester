@@ -69,7 +69,15 @@ class Orders:
     limit_sell: tuple | None = None                # (가격, 수량)
 
     def lines(self, n_tiers: int = 5) -> list[str]:
+        # 표시 순서: 지정가 매도 → MOC 매도 → LOC 매도 → LOC 매수(별지점·평단) → 추가 1주
         out = []
+        if self.limit_sell and self.limit_sell[1] > 0:
+            out.append(f"[지정가 매도] ${self.limit_sell[0]:.2f} x {self.limit_sell[1]}주")
+        if self.moc_sell > 0:
+            out.append(f"[MOC 매도] {self.moc_sell}주")
+        for p, q, lab in self.loc_sells:
+            if q > 0:
+                out.append(f"[LOC 매도] ${p:.2f} x {q}주 ({lab})")
         for p, q, _, lab in self.buys:
             if q > 0:
                 out.append(f"[LOC 매수] ${p:.2f} x {q}주 ({lab})")
@@ -77,13 +85,6 @@ class Orders:
             for k in range(1, n_tiers + 1):
                 out.append(f"[LOC 매수] ${tier_price(self, k):.2f} x 1주 (추가)")
             out.append("  ... (추가 1주 주문 계속)")
-        for p, q, lab in self.loc_sells:
-            if q > 0:
-                out.append(f"[LOC 매도] ${p:.2f} x {q}주 ({lab})")
-        if self.moc_sell > 0:
-            out.append(f"[MOC 매도] {self.moc_sell}주")
-        if self.limit_sell and self.limit_sell[1] > 0:
-            out.append(f"[지정가 매도] ${self.limit_sell[0]:.2f} x {self.limit_sell[1]}주")
         return out
 
 

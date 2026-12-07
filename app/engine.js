@@ -81,14 +81,15 @@
       out.push(`[LOC 매수] 1회 매수금 $${o.amt.toFixed(2)} 전액을 종가에 매수 (첫 매수: 큰수 LOC + 추가 1주 주문)`);
       return out;
     }
+    // 표시 순서: 지정가 매도 → MOC 매도 → LOC 매도 → LOC 매수(별지점·평단) → 추가 1주
+    if (o.limitSell && o.limitSell[1] > 0) out.push(`[지정가 매도] $${o.limitSell[0].toFixed(2)} × ${o.limitSell[1]}주`);
+    if (o.mocSell > 0) out.push(`[MOC 매도] ${o.mocSell}주`);
+    for (const [p, q, lab] of o.locSells) if (q > 0) out.push(`[LOC 매도] $${p.toFixed(2)} × ${q}주 (${lab})`);
     for (const [p, q, , lab] of o.buys) if (q > 0) out.push(`[LOC 매수] $${p.toFixed(2)} × ${q}주 (${lab})`);
     if (o.tierAmt > 0) {
       for (let k = 1; k <= nTiers; k++) out.push(`[LOC 매수] $${tierPrice(o, k).toFixed(2)} × 1주 (추가)`);
       out.push('… 추가 1주 주문 계속');
     }
-    for (const [p, q, lab] of o.locSells) if (q > 0) out.push(`[LOC 매도] $${p.toFixed(2)} × ${q}주 (${lab})`);
-    if (o.mocSell > 0) out.push(`[MOC 매도] ${o.mocSell}주`);
-    if (o.limitSell && o.limitSell[1] > 0) out.push(`[지정가 매도] $${o.limitSell[0].toFixed(2)} × ${o.limitSell[1]}주`);
     return out;
   }
 
