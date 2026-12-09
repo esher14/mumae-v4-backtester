@@ -42,14 +42,14 @@ SCENARIOS = [
          cfg=dict(ticker="SCE", n=40, target=15),
          start=dict(cash=1000.0, shares=5, avg=60.0, T=2.0, mode=NORMAL),
          pre=[60.0] * 5, days=[26.0]),
-    dict(key="exhaust_stuck", name="리버스 소진인데 보유 < n/2 → MOC 0주(현재 동작 고정)",
+    dict(key="exhaust_small", name="리버스 소진인데 보유 < n/2 → MOC 최소 1주씩 팔아 잔금 확보 → 쿼터매수 주문 복귀",
          cfg=dict(ticker="SCF", n=20, target=15),
          start=dict(cash=10.0, shares=5, avg=50.0, T=18.0, mode=REVERSE),
-         pre=[40.0] * 5, days=[41.0, 41.0]),
-    dict(key="cash_entry_small", name="잔금 부족 진입인데 보유 < n/2 → MOC 0주(현재 동작 고정)",
+         pre=[40.0] * 5, days=[41.0] * 5),
+    dict(key="cash_entry_small", name="잔금 부족 진입인데 보유 < n/2 → MOC 최소 1주 → 소진 MOC 1주씩 → 매수 후 리버스 종료",
          cfg=dict(ticker="SCG", n=20, target=15),
          start=dict(cash=10.0, shares=5, avg=50.0, T=10.0, mode=NORMAL),
-         pre=[45.0] * 5, days=[40.0, 40.0]),
+         pre=[45.0] * 5, days=[40.0] * 5),
 ]
 
 
@@ -244,13 +244,25 @@ def main() -> int:
     d = SC["tier_only"]
     check("추가 1주만 체결 → T+1", (d[0]["fills"], d[0]["state"]["T"]), ([("tierBuy", 1, 26.0)], 3.0))
 
-    # 11-7. 보유 < n/2 이면 MOC 매도 수량 0 → 멈춤(현재 동작 고정. 바꾸면 이 검사를 함께 고친다)
-    d = SC["exhaust_stuck"]
-    check("리버스 소진·보유 5주: 이틀 모두 MOC 0주", [(x["kind"], x["orders"].moc_sell, st_of(x)) for x in d],
-          [("REV_EXHAUST", 0, (5, 50.0, 10.0, 18.0, REVERSE, False))] * 2)
+    # 11-7. 리버스 MOC 매도 최소 1주: 보유 < n/2 여도 1주씩 팔아 멈추지 않는다
+    d = SC["exhaust_small"]
+    check("리버스 소진·보유 5주: 4일간 MOC 1주씩", [(x["kind"], x["fills"]) for x in d[:4]],
+          [("REV_EXHAUST", [("mocSell", 1, 41.0)])] * 4)
+    check("리버스 소진·보유 5주: 4일 뒤 상태", st_of(d[3]), (1, 50.0, 174.0, 11.8098, REVERSE, False))
+    check("잔금 생긴 다음 날 쿼터매수 주문(1주)", (d[4]["kind"], [b[1] for b in d[4]["orders"].buys]), ("REV", [1]))
     d = SC["cash_entry_small"]
-    check("잔금부족 진입·보유 5주: MOC 0주 후 소진", [(x["kind"], x["fills"], x["state"]["mode"]) for x in d],
-          [("REV_FIRST", [], REVERSE), ("REV_EXHAUST", [], REVERSE)])
+    check("잔금부족 진입·보유 5주: 1일차 MOC 1주", (d[0]["kind"], d[0]["fills"], st_of(d[0]), d[0]["events"][-1]),
+          ("REV_FIRST", [("mocSell", 1, 40.0)], (4, 50.0, 50.0, 9.0, REVERSE, False), "리버스 진입(잔금 부족)"))
+    check("잔금부족 진입·보유 5주: 이후 소진 MOC 1주씩", [(x["kind"], x["fills"]) for x in d[1:4]],
+          [("REV_EXHAUST", [("mocSell", 1, 40.0)])] * 3)
+    check("잔금부족 진입·보유 5주: 매수 후 리버스 종료", (d[4]["fills"], st_of(d[4]), d[4]["reverse_exit"]),
+          ([("revBuy", 1, 40.0)], (2, 45.0, 130.0, 9.92075, NORMAL, False), True))
+    # 경계: MOC 최소 1주는 내림이 0일 때만. 리버스 일반 날 별지점 LOC 매도 수량은 그대로(0주 가능)
+    rv = Config(n=20)
+    check("MOC 수량: 보유 9주 → 1, 25주 → 2(그대로)",
+          [make_orders(State(cash=0, shares=s, avg=50, T=19.5, mode=REVERSE, rev_first=True), rv, 0.01, 0, 0).moc_sell for s in (9, 25)], [1, 2])
+    o = make_orders(State(cash=1000, shares=5, avg=50, T=18, mode=REVERSE), rv, 0.01, 40.0, 0)
+    check("리버스 일반 날 보유 5주: 별지점 LOC 매도 0주(그대로)", (o.kind, o.loc_sells[0][1]), ("REV", 0))
 
     print("\n전체 결과:", "모두 통과" if fails == 0 else f"{fails}건 실패")
     return 1 if fails else 0

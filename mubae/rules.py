@@ -19,6 +19,8 @@
 - 일반모드에서 잔금이 별지점 매수가 × (1 + 수수료율)보다 적어 본주문 1주도 넣을 수 없으면 T ≤ n-1 이어도
   그날 주문표를 리버스 1일차(MOC 매도)로 내고 그날 리버스에 진입한다. T는 그대로 두고 이후는 리버스 공식대로.
 - T 증가분은 실제로 체결된(1주 이상) 본 주문만 센다(잔금 한도로 0주가 된 주문은 T에 넣지 않는다).
+- 리버스 MOC 매도(1일차·소진)는 최소 1주: 보유 ÷ (n/2) 내림이 0이어도 1주를 판다(보유 < n/2에서 멈추지 않게).
+  리버스 일반 날의 별지점 LOC 매도 수량은 그대로(0주 가능).
 """
 from __future__ import annotations
 
@@ -122,7 +124,7 @@ def make_orders(st: State, cfg: Config, tick: float, sma5: float, capital: float
         pA = max(star - tick, 0.0001)
         if st.T <= n - 1 and st.cash < pA * (1 + cfg.fee_rate):
             # 잔금으로 본주문 1주도 못 넣음 → 그날 리버스 진입(apply_day가 모드를 바꾼다)
-            return Orders(kind="REV_FIRST", moc_sell=math.floor(st.shares / half))
+            return Orders(kind="REV_FIRST", moc_sell=max(1, math.floor(st.shares / half)))
         amt = st.cash / max(n - st.T, 1e-9)  # 일반모드에서는 T <= n-1 이므로 n-T >= 1
         q4 = st.shares // 4
         o = Orders(kind="FRONT" if st.T < half else "BACK", amt=amt, star_pct=P, star=star)
@@ -143,14 +145,15 @@ def make_orders(st: State, cfg: Config, tick: float, sma5: float, capital: float
 
     # REVERSE
     q_sell = math.floor(st.shares / half)  # 20분할=10등분, 40분할=20등분
+    q_moc = max(1, q_sell)                 # MOC 매도는 최소 1주(보유 < n/2이어도 멈추지 않게)
     if st.rev_first:
-        return Orders(kind="REV_FIRST", moc_sell=q_sell)
+        return Orders(kind="REV_FIRST", moc_sell=q_moc)
     star = _r(sma5, tick)  # 직전 5거래일 종가 평균
     amt = st.cash / 4.0    # 쿼터매수
     pB = max(star - tick, 0.0001)
     qB = math.floor(amt / pB)
     if qB <= 0:            # 리버스 중 소진: 1주도 못 사면 MOC 매도
-        return Orders(kind="REV_EXHAUST", amt=amt, star=star, moc_sell=q_sell)
+        return Orders(kind="REV_EXHAUST", amt=amt, star=star, moc_sell=q_moc)
     o = Orders(kind="REV", amt=amt, star=star)
     o.buys = [(pB, qB, None, "별지점")]
     o.tier_amt, o.tier_base = amt, qB

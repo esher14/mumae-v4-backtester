@@ -42,7 +42,7 @@
       const pA = Math.max(star - tick, 0.0001);
       if (st.T <= n - 1 && st.cash < pA * (1 + (cfg.feeRate || 0))) {
         // 잔금으로 본주문 1주도 못 넣음 → 그날 리버스 진입(applyDay가 모드를 바꾼다)
-        return { kind: 'REV_FIRST', amt: 0, buys: [], tierAmt: 0, tierBase: 0, locSells: [], mocSell: Math.floor(st.shares / half), limitSell: null };
+        return { kind: 'REV_FIRST', amt: 0, buys: [], tierAmt: 0, tierBase: 0, locSells: [], mocSell: Math.max(1, Math.floor(st.shares / half)), limitSell: null };
       }
       const amt = st.cash / Math.max(n - st.T, 1e-9);
       const q4 = Math.floor(st.shares / 4);
@@ -62,12 +62,13 @@
       return o;
     }
     const qSell = Math.floor(st.shares / half);
-    if (st.revFirst) return { kind: 'REV_FIRST', amt: 0, buys: [], tierAmt: 0, tierBase: 0, locSells: [], mocSell: qSell, limitSell: null };
+    const qMoc = Math.max(1, qSell); // MOC 매도는 최소 1주(보유 < n/2이어도 멈추지 않게)
+    if (st.revFirst) return { kind: 'REV_FIRST', amt: 0, buys: [], tierAmt: 0, tierBase: 0, locSells: [], mocSell: qMoc, limitSell: null };
     const star = rnd(sma5, tick);
     const amt = st.cash / 4;
     const pB = Math.max(star - tick, 0.0001);
     const qB = Math.floor(amt / pB);
-    if (qB <= 0) return { kind: 'REV_EXHAUST', amt, star, buys: [], tierAmt: 0, tierBase: 0, locSells: [], mocSell: qSell, limitSell: null };
+    if (qB <= 0) return { kind: 'REV_EXHAUST', amt, star, buys: [], tierAmt: 0, tierBase: 0, locSells: [], mocSell: qMoc, limitSell: null };
     return { kind: 'REV', amt, star, buys: [[pB, qB, null, '별지점']], tierAmt: amt, tierBase: qB,
       locSells: [[star, qSell, '별지점 매도']], mocSell: 0, limitSell: null };
   }
