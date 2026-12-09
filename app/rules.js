@@ -39,11 +39,15 @@
     if (st.mode === NORMAL) {
       const P = starPct(cfg, st.T);
       const star = rnd(st.avg * (1 + P / 100), tick);
+      const pA = Math.max(star - tick, 0.0001);
+      if (st.T <= n - 1 && st.cash < pA * (1 + (cfg.feeRate || 0))) {
+        // 잔금으로 본주문 1주도 못 넣음 → 그날 리버스 진입(applyDay가 모드를 바꾼다)
+        return { kind: 'REV_FIRST', amt: 0, buys: [], tierAmt: 0, tierBase: 0, locSells: [], mocSell: Math.floor(st.shares / half), limitSell: null };
+      }
       const amt = st.cash / Math.max(n - st.T, 1e-9);
       const q4 = Math.floor(st.shares / 4);
       const o = { kind: st.T < half ? 'FRONT' : 'BACK', amt, starPct: P, star, buys: [], tierAmt: amt, tierBase: 0,
         locSells: [[star, q4, '쿼터매도']], mocSell: 0, limitSell: [rnd(st.avg * (1 + tgt / 100), tick), st.shares - q4] };
-      const pA = Math.max(star - tick, 0.0001);
       if (st.T < half) {
         const qA = Math.floor(amt * 0.5 / pA);
         const pB = rnd(st.avg, tick);
@@ -80,7 +84,7 @@
   const SELL_EVENT = { limitSell: '지정가매도', mocSell: 'MOC매도', quarterSell: 'LOC매도(쿼터매도)', revSell: 'LOC매도(별지점 매도)', manualSell: '기타매도' };
 
   // 종가·고가로 그날 체결을 가정한다. 상태는 바꾸지 않는다. high가 없으면 지정가 매도 판정 안 함.
-  // 잔금 한도로 0주가 된 주문도 목록에 남긴다(T 증가분 판정에 들어감).
+  // 잔금 한도로 0주가 된 주문도 목록에 남긴다(0주는 T 증가분에 넣지 않는다).
   function judgeFills(st, o, cfg, close, high) {
     const C = close, fills = [];
     let shares = st.shares, cash = st.cash;
@@ -167,9 +171,10 @@
     for (const f of fills) {
       if (!BUY_ROLES.includes(f.role)) continue;
       if (f.role === 'manualBuy') { if (f.qty > 0) manualBuys.push(f); continue; }
+      if (!(f.qty > 0)) continue;
       if (f.role === 'starBuy') tInc += o.kind === 'FRONT' ? 0.5 : 1.0;
       else if (f.role === 'avgBuy') tInc += 0.5;
-      if (f.qty > 0) { groups.set(f.price, (groups.get(f.price) || 0) + f.qty); applied.push(f); }
+      groups.set(f.price, (groups.get(f.price) || 0) + f.qty); applied.push(f);
     }
     for (const [p, q] of [...groups.entries()].concat(manualBuys.map((f) => [f.price, f.qty]))) {
       const cost = q * p;
@@ -189,7 +194,7 @@
     realized -= feeBuy + feeSell;
 
     // 4) T 갱신
-    let cycleStart = false;
+    let cycleStart = false, cashEntry = false;
     if (o.kind === 'FIRST') {
       if (bought > 0) { st.T = 1; st.mode = NORMAL; cycleStart = true; }
     } else if (o.kind === 'FRONT' || o.kind === 'BACK') {
@@ -200,13 +205,18 @@
     } else {
       if (soldMoc || soldLoc) st.T *= (1 - 2 / n);
       if (bought > 0) st.T += (n - st.T) * 0.25;
-      if (o.kind === 'REV_FIRST') st.revFirst = false;
+      if (o.kind === 'REV_FIRST') {
+        st.revFirst = false;
+        if (st.mode === NORMAL) { // 잔금 부족 리버스 진입(makeOrders가 일반모드에서 REV_FIRST를 낸 날)
+          st.mode = REVERSE; cashEntry = true; events.push('리버스 진입(잔금 부족)');
+        }
+      }
     }
 
     // 5) 모드 전환 / 사이클 종료
-    let cycleEnd = false, reverseEntry = false, blockedExit = false, reverseExit = false;
+    let cycleEnd = false, reverseEntry = cashEntry, blockedExit = false, reverseExit = false;
     if (st.shares === 0 && o.kind !== 'FIRST' && soldAny) {
-      cycleEnd = true;
+      cycleEnd = true; reverseEntry = false;
       st.T = 0; st.mode = NORMAL; st.revFirst = false;
       events.push('사이클 종료');
     } else if (st.shares > 0 && close != null && close > 0) {

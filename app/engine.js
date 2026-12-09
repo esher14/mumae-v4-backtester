@@ -1,6 +1,6 @@
 /* 무한매수법 V4.0 백테스트 엔진 (브라우저용): 규칙(rules.js)을 날짜순으로 돌리고 통계를 낸다. 주문표 문장(orderLines)·CSV 읽기도 여기.
  * 계산 규칙은 모두 rules.js에 있다(mubae/rules.py와 같음). 이 파일을 고쳐도 규칙은 바뀌지 않는다.
- * 페이지에서 rules.js를 먼저 불러야 한다. 결과가 Python 엔진과 같은지 test_js_engine.py로 검증한다. */
+ * 페이지에서 rules.js를 먼저 불러야 한다. 결과가 Python 엔진과 같은지 test_js.py로 검증한다. */
 (function (root) {
   'use strict';
   const R = root.MubaeRules;
@@ -125,7 +125,7 @@
         if (!cfg.compound && st.cash > cfg.principal) { withdrawn += st.cash - cfg.principal; st.cash = cfg.principal; }
         events.push('사이클 종료');
       } else if (res.reverseEntry) {
-        cnt.reverseEntries++; cyc.reverseEntries++; events.push('리버스 진입');
+        cnt.reverseEntries++; cyc.reverseEntries++; events.push(o.kind === 'REV_FIRST' ? '리버스 진입(잔금 부족)' : '리버스 진입');
       } else if (res.blockedExit) {
         cnt.blockedExits++; events.push('리버스 종료조건 충족, T>n-1로 유지');
       } else if (res.reverseExit) {

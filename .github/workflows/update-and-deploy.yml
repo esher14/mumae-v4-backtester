@@ -33,12 +33,9 @@ jobs:
       - name: 기준 결과 비교
         if: github.event_name != 'schedule'
         run: python test_golden.py
-      - name: JS 엔진 = Python 엔진
+      - name: JS = Python (규칙·엔진·기록장)
         if: github.event_name != 'schedule'
-        run: python test_js_engine.py
-      - name: 기록장 계산부 = 엔진
-        if: github.event_name != 'schedule'
-        run: python test_tracker_js.py
+        run: python test_js.py
       - name: 가격 데이터 받기
         run: python scripts/fetch_prices.py
       # 배포본에서만 JS 주소에 커밋 번호를 붙인다(저장소 HTML은 그대로). 브라우저가 옛 JS를 10분간 재사용해

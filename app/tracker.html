@@ -601,7 +601,8 @@ details[open] > summary { margin-bottom: 10px; }
 
     const chip = document.createElement('span');
     chip.className = 'chip ' + (!holding ? 'idle' : st.mode === 'REVERSE' ? 'reverse' : 'normal');
-    chip.textContent = !holding ? '첫 매수 대기' : st.mode === 'REVERSE' ? (st.revFirst ? '리버스 · 1일차' : '리버스') : st.T < n / 2 ? '일반 · 전반전' : '일반 · 후반전';
+    chip.textContent = !holding ? '첫 매수 대기' : st.mode === 'REVERSE' ? (st.revFirst ? '리버스 · 1일차' : '리버스')
+      : o && o.kind === 'REV_FIRST' ? '잔금 부족 · 리버스 진입' : st.T < n / 2 ? '일반 · 전반전' : '일반 · 후반전';
     d.insertBefore(chip, d.children[1]);
     const bar = document.createElement('div'); bar.className = 'tbar' + (st.mode === 'REVERSE' ? ' rev' : '');
     const fillI = document.createElement('i'); fillI.style.width = Math.min(100, st.T / n * 100) + '%';
@@ -664,7 +665,7 @@ details[open] > summary { margin-bottom: 10px; }
     const meta = $('next-meta'); meta.replaceChildren();
     const mi = (k, v) => { const s = document.createElement('span'); s.append(k + ' '); const b = document.createElement('b'); b.textContent = v; s.append(b); meta.append(s); };
     const kindName = { FIRST: '첫 매수', FRONT: '일반 · 전반전', BACK: '일반 · 후반전', REV_FIRST: '리버스 1일차', REV: '리버스', REV_EXHAUST: '리버스 · 잔금 소진' }[o.kind];
-    mi('구분', kindName);
+    mi('구분', o.kind === 'REV_FIRST' && st.mode !== 'REVERSE' ? '리버스 1일차 (잔금 부족 진입: 별지점 1주 살 잔금 없음)' : kindName);
     if (o.starPct != null) mi('별%', o.starPct.toFixed(2) + '%');
     if (o.star != null) mi(o.kind.startsWith('REV') ? '별지점(5일 평균)' : '별지점', fmtMoney2(o.star));
     if (o.amt) mi('1회 매수금', fmtMoney2(o.amt));

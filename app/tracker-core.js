@@ -50,8 +50,7 @@
       return rows;
     }
     if (o.kind === 'REV_FIRST' || o.kind === 'REV_EXHAUST') {
-      rows.push({ role: 'mocSell', plan: `MOC 매도 ${o.mocSell}주${o.kind === 'REV_EXHAUST' ? ' (잔금 소진)' : ' (리버스 1일차)'}`, planQty: o.mocSell });
-      return rows;
+      rows.push({ role: 'mocSell', plan: `MOC 매도 ${o.mocSell}주${o.kind === 'REV_EXHAUST' ? ' (잔금 소진)' : ' (리버스 1일차)'}`, planQty: o.mocSell });      return rows;
     }
     const [rs] = o.locSells;
     if (rs && rs[1] > 0) rows.push({ role: 'revSell', plan: `LOC 매도 $${rs[0].toFixed(2)} × ${rs[1]}주`, planQty: rs[1], limit: rs[0] });
@@ -77,7 +76,7 @@
     const events = [];
     if (res.cycleStart) events.push('사이클 시작');
     if (res.cycleEnd) events.push('사이클 종료');
-    else if (res.reverseEntry) events.push('리버스 진입');
+    else if (res.reverseEntry) events.push(o.kind === 'REV_FIRST' ? '리버스 진입(잔금 부족)' : '리버스 진입');
     else if (res.blockedExit) events.push('리버스 종료조건 충족, T>n-1로 유지');
     else if (res.reverseExit) events.push('리버스 종료 → 일반모드');
     // 매도 손익 = 수수료 전(수수료는 그날 합계로 realized에서 뺀다). 매도는 평단을 바꾸지 않으므로 그날 아침 평단 기준
@@ -166,7 +165,7 @@
         res.events.push('수동 보정');
       }
       if (res.cycleStart) cyc = { no: cycles.length + 1, start: date, startCapital: before.cash, mid: false, maxT: 1, reverseEntries: 0, days: 0, realized: 0 };
-      if (res.events.includes('리버스 진입') && cyc) cyc.reverseEntries++;
+      if (res.events.some((e) => e.startsWith('리버스 진입')) && cyc) cyc.reverseEntries++;
       cumRealized += res.realized;
       let ended = null;
       if (cyc) {

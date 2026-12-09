@@ -1,7 +1,7 @@
 """무한매수법 V4.0 규칙(계산의 원본). 주문표 문장·백테스트 통계·가격 읽기 같은 표시·운영 코드는 여기 두지 않는다.
 
 이 파일은 방법론 해석이 바뀔 때만 고친다. 고치면 app/rules.js도 같게 고치고, 규칙 지문(RULES_SHA256)과
-모든 일치 테스트(test_rules, test_js_engine, test_tracker_js, check_rules)를 다시 확인한다.
+모든 테스트(test_rules, test_js, check_rules)를 다시 확인한다.
 봇·폭락장 저장소는 이 파일의 지문으로 같은 규칙인지 확인한다.
 
 근거: 라오어 'V4.0 방법론 1.일반모드 / 2.소진후 리버스모드' (2026.03.14) + 언이 자동계산 시트 스크립트 1.1.
@@ -16,7 +16,9 @@
 - 리버스 종료 조건을 만족해도 T > n-1 이면 종료하지 않고 리버스를 유지한다(발생 횟수 기록).
 - 같은 날 LOC 매도가 체결되면 LOC 매수는 체결되지 않는다(가격 구조상 자연스럽게 배타적).
 - 수수료는 증권사 정산 방식(그날 매수·매도별 합계 × 요율, 센트 미만 버림 / 제세금 올림). 평단에는 넣지 않는다.
-- 잔금이 모자라 0주로 깎인 본 주문도 T 증가분 판정에는 들어간다.
+- 일반모드에서 잔금이 별지점 매수가 × (1 + 수수료율)보다 적어 본주문 1주도 넣을 수 없으면 T ≤ n-1 이어도
+  그날 주문표를 리버스 1일차(MOC 매도)로 내고 그날 리버스에 진입한다. T는 그대로 두고 이후는 리버스 공식대로.
+- T 증가분은 실제로 체결된(1주 이상) 본 주문만 센다(잔금 한도로 0주가 된 주문은 T에 넣지 않는다).
 """
 from __future__ import annotations
 
@@ -117,12 +119,15 @@ def make_orders(st: State, cfg: Config, tick: float, sma5: float, capital: float
     if st.mode == NORMAL:
         P = star_pct(cfg, st.T)
         star = _r(st.avg * (1 + P / 100.0), tick)
+        pA = max(star - tick, 0.0001)
+        if st.T <= n - 1 and st.cash < pA * (1 + cfg.fee_rate):
+            # 잔금으로 본주문 1주도 못 넣음 → 그날 리버스 진입(apply_day가 모드를 바꾼다)
+            return Orders(kind="REV_FIRST", moc_sell=math.floor(st.shares / half))
         amt = st.cash / max(n - st.T, 1e-9)  # 일반모드에서는 T <= n-1 이므로 n-T >= 1
         q4 = st.shares // 4
         o = Orders(kind="FRONT" if st.T < half else "BACK", amt=amt, star_pct=P, star=star)
         o.loc_sells = [(star, q4, "쿼터매도")]
         o.limit_sell = (_r(st.avg * (1 + tgt / 100.0), tick), st.shares - q4)
-        pA = max(star - tick, 0.0001)
         if st.T < half:  # 전반전: 절반 별지점 LOC, 절반 평단 LOC
             qA = math.floor(amt * 0.5 / pA)
             pB = _r(st.avg, tick)
@@ -177,7 +182,7 @@ _SELL_EVENT = {"limitSell": "지정가매도", "mocSell": "MOC매도", "quarterS
 @dataclass
 class Fill:
     role: str     # BUY_ROLES / SELL_ROLES 중 하나
-    qty: int      # 가정 체결에서는 잔금 한도로 0이 될 수 있다(그래도 T 증가분 판정에는 들어간다: 엔진 규칙)
+    qty: int      # 가정 체결에서는 잔금 한도로 0이 될 수 있다(0주는 T 증가분에 넣지 않는다)
     price: float
 
 
@@ -311,13 +316,14 @@ def apply_day(st: State, o: Orders, cfg: Config, fills: list[Fill], close: float
             if f.qty > 0:
                 manual_buys.append(f)
             continue
+        if f.qty <= 0:
+            continue
         if f.role == "starBuy":
             t_inc += 0.5 if o.kind == "FRONT" else 1.0
         elif f.role == "avgBuy":
             t_inc += 0.5
-        if f.qty > 0:
-            groups[f.price] = groups.get(f.price, 0) + f.qty
-            applied.append(f)
+        groups[f.price] = groups.get(f.price, 0) + f.qty
+        applied.append(f)
     for p, q in list(groups.items()) + [(f.price, f.qty) for f in manual_buys]:
         cost = q * p
         st.avg = (st.avg * st.shares + cost) / (st.shares + q)
@@ -339,7 +345,7 @@ def apply_day(st: State, o: Orders, cfg: Config, fills: list[Fill], close: float
     realized -= fee_b + fee_s
 
     # 4) T 갱신
-    cycle_start = False
+    cycle_start = cash_entry = False
     if o.kind == "FIRST":
         if bought > 0:
             st.T = 1.0
@@ -361,11 +367,16 @@ def apply_day(st: State, o: Orders, cfg: Config, fills: list[Fill], close: float
             st.T += (n - st.T) * 0.25
         if o.kind == "REV_FIRST":
             st.rev_first = False
+            if st.mode == NORMAL:  # 잔금 부족 리버스 진입(make_orders가 일반모드에서 REV_FIRST를 낸 날)
+                st.mode = REVERSE
+                cash_entry = True
+                events.append("리버스 진입(잔금 부족)")
 
     # 5) 모드 전환 / 사이클 종료
-    cycle_end = reverse_entry = blocked_exit = reverse_exit = False
+    cycle_end = blocked_exit = reverse_exit = False
+    reverse_entry = cash_entry
     if st.shares == 0 and o.kind != "FIRST" and sold_any:
-        cycle_end = True
+        cycle_end, reverse_entry = True, False
         st.T, st.mode, st.rev_first = 0.0, NORMAL, False
         events.append("사이클 종료")
     elif st.shares > 0 and close is not None and close > 0:
