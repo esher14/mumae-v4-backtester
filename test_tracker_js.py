@@ -6,7 +6,8 @@
 """
 import math
 
-from mubae.engine import Config, State, apply_day, judge_fills, make_orders, run
+from mubae.engine import run  # 백테스트 반복(규칙 밖)
+from mubae.rules import Config, State, apply_day, judge_fills, make_orders, order_tick
 from replay_tracker import TOL, config_of, load_bars, price_csv, replay_js, replay_py
 
 CASES = [  # 리버스 진입·리버스 중 소진(MOC)·사이클 여러 번이 들어간 기간
@@ -33,7 +34,7 @@ def make_tracker(c, bars):
             closes = [x / b.split for x in closes]
             if st.shares:
                 st.shares, st.avg = int(math.floor(st.shares * b.split + 1e-9)), st.avg / b.split
-        tick = cfg.tick if closes[-1] >= cfg.tick_exempt_below else 0.0
+        tick = order_tick(cfg, closes[-1])
         o = make_orders(st, cfg, tick, sum(closes) / len(closes), st.cash)
         fills = judge_fills(st, o, cfg, b.close, b.high)
         capped += any(f.qty == 0 for f in fills)

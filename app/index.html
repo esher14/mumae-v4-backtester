@@ -364,7 +364,7 @@ table.daytbl .fillbox .s { font-family: var(--font-ui); }
 <script src="rules.js"></script><script src="engine.js"></script>
 <script>
 (function () {
-  const E = window.MubaeEngine;
+  const E = window.MubaeEngine, RU = window.MubaeRules;
   const $ = (id) => document.getElementById(id);
   const S = { bars: {}, result: null, view: { log: true, hold: true, qqq: true, period: 'since', cdOnly: false }, cd: null, zoom: {} };
   const BENCH = { TQQQ: 'QQQ', SOXL: 'SOXX' }; // 3배 레버리지 종목의 기초지수 ETF
@@ -1201,7 +1201,7 @@ table.daytbl .fillbox .s { font-family: var(--font-ui); }
   $('form').addEventListener('change', schedule);
   $('f-ticker').addEventListener('change', () => {
     const t = $('f-target'), other = $('f-ticker').value === 'TQQQ' ? 20 : 15;
-    if (t.value === '' || Number(t.value) === other) t.value = E.DEFAULT_TARGET[$('f-ticker').value];
+    if (t.value === '' || Number(t.value) === other) t.value = RU.DEFAULT_TARGET[$('f-ticker').value];
   });
   $('p-since').addEventListener('click', () => { S.view.period = 'since'; renderPeriods(); });
   $('p-recent').addEventListener('click', () => { S.view.period = 'recent'; renderPeriods(); });

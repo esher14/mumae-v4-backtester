@@ -383,7 +383,7 @@ details[open] > summary { margin-bottom: 10px; }
 <script src="tracker-sync.js"></script>
 <script>
 (function () {
-  const E = window.MubaeEngine, TK = window.MubaeTracker, R = TK.ROLES;
+  const E = window.MubaeEngine, RU = window.MubaeRules, TK = window.MubaeTracker, R = TK.ROLES;
   const $ = (id) => document.getElementById(id);
   const KEY = 'mubae-tracker-v1', UI_KEY = 'mubae-tracker-ui-v1';
   const SY = window.MubaeSync;
@@ -473,7 +473,7 @@ details[open] > summary { margin-bottom: 10px; }
     $('setup-cancel').hidden = DB.trackers.length === 0;
     $('setup-msg').textContent = '';
     const t = $('s-ticker').value;
-    $('s-target').placeholder = String(E.DEFAULT_TARGET[t] ?? 15);
+    $('s-target').placeholder = String(RU.DEFAULT_TARGET[t] ?? 15);
     if (!$('s-name').value) $('s-name').placeholder = `${t} ${DB.trackers.filter((x) => x.ticker === t).length + 1}호`;
     try {
       const bs = await bars(t), last = bs[bs.length - 1].date;
@@ -495,7 +495,7 @@ details[open] > summary { margin-bottom: 10px; }
     $('m-T').placeholder = sh && avg ? fmtT(est) : '';
     $('m-T-hint').textContent = sh && avg ? `쓰던 시트의 T를 그대로 넣으세요. 비우면 매입금 비율로 어림한 ${fmtT(est)}을 씁니다. 실제 T는 매수 회차 수로 쌓이고(주 단위 내림으로 1회 매수금보다 적게 사도 +1) 매도 때 0.75배·0.25배로 바뀌므로 어림값과 꽤 다를 수 있습니다.` : '쓰던 시트의 T를 넣으세요. 보유 수량과 평단을 넣으면 어림값도 보여줍니다';
     const t = $('s-ticker').value;
-    $('s-target').placeholder = String(E.DEFAULT_TARGET[t] ?? 15);
+    $('s-target').placeholder = String(RU.DEFAULT_TARGET[t] ?? 15);
   }
   ['s-kind', 'm-mode'].forEach((nm) => document.querySelectorAll(`input[name="${nm}"]`).forEach((r) => r.addEventListener('change', updSetup)));
   ['s-n', 'm-cash', 'm-shares', 'm-avg', 's-ticker'].forEach((id) => $(id).addEventListener('input', updSetup));
@@ -554,7 +554,7 @@ details[open] > summary { margin-bottom: 10px; }
     if (!tr || !$('setup').hidden) { $('view').hidden = true; return; }
     $('view').hidden = false;
     const rp = S.rp, st = rp.state, cfg = rp.cfg, n = cfg.n;
-    const tgt = E.targetPct(cfg);
+    const tgt = RU.targetPct(cfg);
     $('v-title').textContent = tr.name;
     const sub = $('v-sub'); sub.replaceChildren();
     const sbi = (k, v) => { const s = document.createElement('span'); s.append(k + ' '); const b = document.createElement('b'); b.textContent = v; s.append(b); sub.append(s); };
@@ -1119,7 +1119,7 @@ details[open] > summary { margin-bottom: 10px; }
 
   // ---------- 설정 ----------
   function renderSettings(tr) {
-    $('c-name').value = tr.name; $('c-target').value = tr.target ?? ''; $('c-target').placeholder = String(E.DEFAULT_TARGET[tr.ticker] ?? 15); $('c-fee').value = tr.feeRate || 0; $('c-sec').value = tr.secRate || 0;
+    $('c-name').value = tr.name; $('c-target').value = tr.target ?? ''; $('c-target').placeholder = String(RU.DEFAULT_TARGET[tr.ticker] ?? 15); $('c-fee').value = tr.feeRate || 0; $('c-sec').value = tr.secRate || 0;
     const s = tr.start;
     $('c-T-wrap').hidden = s.kind !== 'mid';
     $('c-T').value = s.kind === 'mid' ? s.T : '';

@@ -1,7 +1,7 @@
 """무한매수법 V4.0 백테스트 엔진: 규칙(mubae/rules.py)을 날짜순으로 돌리고 통계를 낸다. 주문표 문장(order_lines)도 여기.
 
 계산 규칙은 모두 rules.py에 있다. 이 파일(표시·백테스트 집계)을 고쳐도 규칙과 규칙 지문은 바뀌지 않는다.
-예전 코드가 `from mubae.engine import ...`로 규칙 이름을 쓰므로 그대로 다시 내보낸다.
+규칙 이름(Config·make_orders·apply_day 등)은 mubae.rules에서 가져온다. 이 모듈은 다시 내보내지 않는다.
 """
 from __future__ import annotations
 
@@ -11,13 +11,10 @@ from dataclasses import dataclass
 from datetime import date as _date
 
 from .data import Bar
-from .rules import (  # noqa: F401  (다시 내보내기)
-    ALLOWED_ROLES, BUY_ROLES, DEFAULT_TARGET, MANUAL_ROLES, NORMAL, REVERSE, SELL_ROLES, Config, DayResult, Fill,
-    Orders, State, apply_day, day_fee, floor_cent, judge_fills, make_orders, order_tick, star_pct, tier_price,
-)
+from . import rules as R  # 규칙은 R.이름 으로만 쓴다(이 모듈은 규칙 이름을 내보내지 않음)
 
 
-def order_lines(o: Orders, n_tiers: int = 5) -> list[str]:
+def order_lines(o: R.Orders, n_tiers: int = 5) -> list[str]:
     """주문표 문장. 표시 순서: 지정가 매도 → MOC 매도 → LOC 매도 → LOC 매수(별지점·평단) → 추가 1주"""
     out = []
     if o.limit_sell and o.limit_sell[1] > 0:
@@ -32,22 +29,22 @@ def order_lines(o: Orders, n_tiers: int = 5) -> list[str]:
             out.append(f"[LOC 매수] ${p:.2f} x {q}주 ({lab})")
     if o.tier_amt > 0:
         for k in range(1, n_tiers + 1):
-            out.append(f"[LOC 매수] ${tier_price(o, k):.2f} x 1주 (추가)")
+            out.append(f"[LOC 매수] ${R.tier_price(o, k):.2f} x 1주 (추가)")
         out.append("  ... (추가 1주 주문 계속)")
     return out
 
 
 @dataclass
 class Result:
-    config: Config
+    config: R.Config
     stats: dict
     cycles: list
     daily: list
-    next_orders: Orders | None
-    next_state: State | None
+    next_orders: R.Orders | None
+    next_state: R.State | None
 
 
-def run(cfg: Config, bars: list[Bar], keep_daily: bool = True) -> Result:
+def run(cfg: R.Config, bars: list[Bar], keep_daily: bool = True) -> Result:
     n, tgt = cfg.n, cfg.target_pct()
     fee, sec = cfg.fee_rate, cfg.sec_rate
     idx = [i for i, b in enumerate(bars)
@@ -56,7 +53,7 @@ def run(cfg: Config, bars: list[Bar], keep_daily: bool = True) -> Result:
         raise ValueError("기간 내 데이터가 없습니다")
     i_start, i_end = idx[0], idx[-1]
 
-    st = State(cash=cfg.principal)
+    st = R.State(cash=cfg.principal)
     withdrawn = 0.0       # 단리 모드에서 인출한 수익
     closes: deque = deque(maxlen=5)
     daily, cycles = [], []
@@ -79,17 +76,17 @@ def run(cfg: Config, bars: list[Bar], keep_daily: bool = True) -> Result:
             continue
 
         prev_close = closes[-1] if closes else b.open
-        tick = order_tick(cfg, prev_close)
+        tick = R.order_tick(cfg, prev_close)
         if tick == 0.0:
             cnt["tick_exempt_days"] += 1
         sma5 = sum(closes) / len(closes) if closes else prev_close
         capital = st.cash
-        o = make_orders(st, cfg, tick, sma5, capital)
+        o = R.make_orders(st, cfg, tick, sma5, capital)
         mode_before, T_before = st.mode, st.T
         C = b.close
 
         # 1~5) 체결 가정 → 상태 반영(매도·매수·수수료·T·모드·사이클 종료)
-        res = apply_day(st, o, cfg, judge_fills(st, o, cfg, C, b.high), C)
+        res = R.apply_day(st, o, cfg, R.judge_fills(st, o, cfg, C, b.high), C)
         events, realized = res.events, res.realized
         if o.kind == "REV_EXHAUST":
             cnt["exhaust_moc"] += 1
@@ -112,7 +109,7 @@ def run(cfg: Config, bars: list[Bar], keep_daily: bool = True) -> Result:
         if res.blocked_exit:
             cnt["blocked_exits"] += 1
 
-        if mode_before == REVERSE:
+        if mode_before == R.REVERSE:
             cnt["reverse_days"] += 1
         max_T = max(max_T, st.T)
         closes.append(C)
@@ -168,7 +165,7 @@ def run(cfg: Config, bars: list[Bar], keep_daily: bool = True) -> Result:
         "open_days": cyc["days"] if cyc else None,
         "open_unrealized_pct": round((st.cash + st.shares * last.close) / cyc["start_capital"] * 100 - 100, 2) if cyc else None,
     }
-    tick = order_tick(cfg, last.close)
+    tick = R.order_tick(cfg, last.close)
     sma5 = sum(closes) / len(closes)
-    nxt = make_orders(st, cfg, tick, sma5, st.cash)
+    nxt = R.make_orders(st, cfg, tick, sma5, st.cash)
     return Result(cfg, stats, cycles, daily, nxt, st)

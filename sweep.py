@@ -13,7 +13,8 @@ from datetime import date
 from pathlib import Path
 
 from mubae import data
-from mubae.engine import Config, run
+from mubae.engine import run  # 백테스트 반복(규칙 밖)
+from mubae.rules import Config
 
 RESULTS = Path(__file__).resolve().parent / "results"
 _BARS = {}

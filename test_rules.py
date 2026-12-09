@@ -2,7 +2,8 @@
 import math
 
 from mubae.data import Bar
-from mubae.engine import Config, Orders, State, make_orders, run, star_pct, tier_price, NORMAL, REVERSE
+from mubae.engine import run  # 백테스트 반복(규칙 밖)
+from mubae.rules import Config, Orders, State, make_orders, star_pct, tier_price, NORMAL, REVERSE
 
 fails = 0
 

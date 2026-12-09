@@ -1,10 +1,10 @@
 /* 무매 V4 기록장 계산부. 실제 체결 기록을 날짜순으로 다시 계산해 T·평단·잔금·모드와 다음 주문표를 만든다.
- * 주문 계산(makeOrders)은 백테스터 엔진(engine.js)을 그대로 쓰고, 체결 후 T 변화 규칙도 엔진과 같다.
- * 엔진은 가격으로 체결을 가정하지만, 여기서는 사용자가 기록한 체결을 그대로 반영한다. */
+ * 주문 계산·체결 판정·체결 반영은 모두 규칙 파일(rules.js)을 그대로 쓴다. 여기는 재생 순서와 화면용 문장만 맡는다.
+ * 백테스터는 가격으로 체결을 가정하지만, 여기서는 사용자가 기록한 체결을 그대로 반영한다. */
 (function (root) {
   'use strict';
-  const E = root.MubaeEngine, RU = root.MubaeRules;
-  if (!RU || !E) throw new Error('rules.js, engine.js를 tracker-core.js보다 먼저 불러야 합니다');
+  const RU = root.MubaeRules;
+  if (!RU) throw new Error('rules.js를 tracker-core.js보다 먼저 불러야 합니다');
 
   // 체결 역할: 어떤 주문이 체결됐는지에 따라 T가 달라지므로 역할로 기록한다
   const ROLES = {
@@ -29,7 +29,7 @@
 
   // 증권사 방식 수수료: 그날 매수(또는 매도) 체결금액 합계에 수수료율을 곱해 센트 미만 버림,
   // 매도는 제세금(SEC fee 등)을 따로 곱해 센트 미만 올림. 평단에는 넣지 않고 잔금(정산금액)에만 반영한다.
-  const dayFee = E.dayFee;
+  const dayFee = RU.dayFee;
 
   // 그날 주문(o)에 대해 기록 입력 칸 목록을 만든다
   function orderRows(o) {
@@ -46,7 +46,7 @@
       const [a, b] = o.buys;
       if (a) rows.push({ role: 'starBuy', plan: `LOC 매수 $${a[0].toFixed(2)} × ${a[1]}주`, planQty: a[1], limit: a[0] });
       if (b) rows.push({ role: 'avgBuy', plan: `LOC 매수 $${b[0].toFixed(2)} × ${b[1]}주`, planQty: b[1], limit: b[0] });
-      rows.push({ role: 'tierBuy', plan: `추가 1주 LOC 매수 (첫 가격 $${E.tierPrice(o, 1).toFixed(2)}부터)`, tier: true });
+      rows.push({ role: 'tierBuy', plan: `추가 1주 LOC 매수 (첫 가격 $${RU.tierPrice(o, 1).toFixed(2)}부터)`, tier: true });
       return rows;
     }
     if (o.kind === 'REV_FIRST' || o.kind === 'REV_EXHAUST') {
@@ -57,7 +57,7 @@
     if (rs && rs[1] > 0) rows.push({ role: 'revSell', plan: `LOC 매도 $${rs[0].toFixed(2)} × ${rs[1]}주`, planQty: rs[1], limit: rs[0] });
     const [bb] = o.buys;
     if (bb) rows.push({ role: 'revBuy', plan: `LOC 매수 $${bb[0].toFixed(2)} × ${bb[1]}주`, planQty: bb[1], limit: bb[0] });
-    rows.push({ role: 'tierBuy', plan: `추가 1주 LOC 매수 (첫 가격 $${E.tierPrice(o, 1).toFixed(2)}부터)`, tier: true });
+    rows.push({ role: 'tierBuy', plan: `추가 1주 LOC 매수 (첫 가격 $${RU.tierPrice(o, 1).toFixed(2)}부터)`, tier: true });
     return rows;
   }
 
@@ -153,7 +153,7 @@
       const tick = RU.orderTick(cfg, prevClose);
       const sma5 = closes.length ? closes.reduce((a, c) => a + c, 0) / closes.length : prevClose;
       const before = Object.assign({}, st);
-      const o = E.makeOrders(st, cfg, tick, sma5, st.cash);
+      const o = RU.makeOrders(st, cfg, tick, sma5, st.cash);
       const res = applyDay(st, o, rec ? rec.fills || [] : [], close, cfg, rec ? { buy: rec.feeBuy, sell: rec.feeSell } : null);
       const adj = rec && rec.adjust;
       if (adj) {
@@ -199,7 +199,7 @@
     const lastClose = closesN.length ? closesN[closesN.length - 1] : null;
     const tickN = RU.orderTick(cfg, lastClose);
     const sma5 = closesN.length ? closesN.reduce((a, c) => a + c, 0) / closesN.length : lastClose;
-    const nextOrders = E.makeOrders(nextState, cfg, tickN, sma5, nextState.cash);
+    const nextOrders = RU.makeOrders(nextState, cfg, tickN, sma5, nextState.cash);
     const lastBar = bars[bars.length - 1];
     const markClose = lastBar && (!lastDone || lastBar.date >= lastDone) ? lastBar.close : lastClose;
     const markDate = lastBar && (!lastDone || lastBar.date >= lastDone) ? lastBar.date : lastDone;

@@ -20,8 +20,8 @@ import urllib.request
 from pathlib import Path
 
 from mubae.data import Bar
-from mubae.engine import (BUY_ROLES, NORMAL, REVERSE, SELL_ROLES, Config, Fill, State, apply_day, judge_fills,
-                          make_orders)
+from mubae.rules import (BUY_ROLES, NORMAL, REVERSE, SELL_ROLES, Config, Fill, State, apply_day, judge_fills,
+                         make_orders, order_tick)
 
 from headless import find_browser, run_page
 
@@ -97,7 +97,7 @@ def replay_py(tr: dict, bars: list[Bar]):
         if close is None:
             raise ValueError(f"{date}: 종가가 없습니다(가격 데이터에도 기록에도 없음)")
         prev = closes[-1] if closes else close
-        tick = cfg.tick if prev >= cfg.tick_exempt_below else 0.0
+        tick = order_tick(cfg, prev)
         sma5 = sum(closes) / len(closes) if closes else prev
         o = make_orders(st, cfg, tick, sma5, st.cash)
         guess = judge_fills(st, o, cfg, close, b.high) if b else None

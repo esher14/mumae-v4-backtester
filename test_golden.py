@@ -12,7 +12,8 @@ import json
 import sys
 from pathlib import Path
 
-from mubae.engine import Config, run
+from mubae.engine import run  # 백테스트 반복(규칙 밖)
+from mubae.rules import Config
 from replay_tracker import load_bars
 
 ROOT = Path(__file__).resolve().parent

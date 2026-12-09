@@ -39,7 +39,7 @@
     out('fee 1000 sell = ' + TK.dayFee(1000, 'sell', 0.0007, 0.0000206) + ' (기대 0.73)');
     const cfgF = TK.cfgOf({ ticker: 'TQQQ', n: 20, target: null, feeRate: 0.07, secRate: 0.00206 });
     const stF = { cash: 13969.41, shares: 0, avg: 0, T: 0, mode: 'NORMAL', revFirst: false };
-    const oF = E.makeOrders(stF, cfgF, 0.01, 105, stF.cash);
+    const oF = MubaeRules.makeOrders(stF, cfgF, 0.01, 105, stF.cash);
     TK.applyDay(stF, oF, [{ role: 'first', qty: 14, price: 107.30 }, { role: 'manualBuy', qty: 14, price: 107.70 }], 105.91, cfgF);
     out(`after 09-01: shares=${stF.shares} avg=${stF.avg.toFixed(4)} cash=${stF.cash.toFixed(2)} (기대 28, 107.5000, 10957.31)`);    // 중간 진입 T 추정 예시
     out('estimateT(20, 15000, 100, 50) = ' + TK.estimateT(20, 15000, 100, 50));

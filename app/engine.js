@@ -172,7 +172,6 @@
     return { cfg, stats, cycles, daily, nextOrders, state: Object.assign({}, st) };
   }
 
-  // 예전 코드가 MubaeEngine.makeOrders 등 규칙 이름을 쓰므로 그대로 다시 내보낸다
-  root.MubaeEngine = { DEFAULT_TARGET: R.DEFAULT_TARGET, dayFee: R.dayFee, targetPct, starPct: R.starPct, makeOrders,
-    floorCent: R.floorCent, tierPrice, orderTick, judgeFills, applyDay, parseCSV, orderLines, run };
+  // 규칙 함수는 내보내지 않는다(MubaeRules에서 쓴다). 여기는 백테스트 반복·주문표 문장·CSV 읽기만.
+  root.MubaeEngine = { parseCSV, orderLines, run };
 })(typeof window !== 'undefined' ? window : globalThis);

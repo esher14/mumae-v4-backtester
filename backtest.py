@@ -9,7 +9,8 @@ import csv
 from pathlib import Path
 
 from mubae import data
-from mubae.engine import Config, order_lines, run
+from mubae.engine import order_lines, run  # 백테스트 반복·주문표 문장(규칙 밖)
+from mubae.rules import Config
 
 RESULTS = Path(__file__).resolve().parent / "results"
 

@@ -5,7 +5,8 @@
 import json
 
 from headless import run_page
-from mubae.engine import Config, run
+from mubae.engine import run  # 백테스트 반복(규칙 밖)
+from mubae.rules import Config
 from replay_tracker import load_bars, price_csv
 
 CASES = [
