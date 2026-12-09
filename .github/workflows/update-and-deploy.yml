@@ -25,10 +25,26 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: 규칙 파일 지문 확인
+        run: python check_rules.py
       - name: 규칙 검증
         run: python test_rules.py
+      # 코드가 바뀌는 push 때만(매일 가격 갱신 실행은 코드가 같으므로 건너뜀 → 브라우저 문제로 가격 배포가 막히지 않게)
+      - name: 기준 결과 비교
+        if: github.event_name != 'schedule'
+        run: python test_golden.py
+      - name: JS 엔진 = Python 엔진
+        if: github.event_name != 'schedule'
+        run: python test_js_engine.py
+      - name: 기록장 계산부 = 엔진
+        if: github.event_name != 'schedule'
+        run: python test_tracker_js.py
       - name: 가격 데이터 받기
         run: python scripts/fetch_prices.py
+      # 배포본에서만 JS 주소에 커밋 번호를 붙인다(저장소 HTML은 그대로). 브라우저가 옛 JS를 10분간 재사용해
+      # 새 HTML·옛 JS가 섞이거나 새로고침해도 안 바뀌는 문제를 막는다.
+      - name: JS 주소에 버전 붙이기
+        run: sed -i -E "s#<script src=\"([a-z-]+\.js)\"></script>#<script src=\"\1?v=${GITHUB_SHA::7}\"></script>#g" app/*.html
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

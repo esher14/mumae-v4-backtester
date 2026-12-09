@@ -3,7 +3,8 @@
  * 엔진은 가격으로 체결을 가정하지만, 여기서는 사용자가 기록한 체결을 그대로 반영한다. */
 (function (root) {
   'use strict';
-  const E = root.MubaeEngine;
+  const E = root.MubaeEngine, RU = root.MubaeRules;
+  if (!RU || !E) throw new Error('rules.js, engine.js를 tracker-core.js보다 먼저 불러야 합니다');
 
   // 체결 역할: 어떤 주문이 체결됐는지에 따라 T가 달라지므로 역할로 기록한다
   const ROLES = {
@@ -19,12 +20,11 @@
     manualBuy: { side: 'buy', type: '수동', label: '기타 매수', strat: false },
     manualSell: { side: 'sell', type: '수동', label: '기타 매도', strat: false },
   };
-  const SELL_ORDER = ['limitSell', 'mocSell', 'quarterSell', 'revSell', 'manualSell'];
 
   function cfgOf(tr) {
     const rate = (+tr.feeRate || 0) / 100, sec = (+tr.secRate || 0) / 100;
-    // feeRate: 엔진 비교·자동 판정의 잔금 한도용 근사치(편도 비율)
-    return { ticker: tr.ticker, n: +tr.n, target: tr.target === '' || tr.target == null ? null : +tr.target, feeRate: rate, rate, sec };
+    // feeRate·secRate: 규칙(rules.js)이 쓰는 이름. rate·sec는 화면 코드가 쓰는 예전 이름(같은 값)
+    return { ticker: tr.ticker, n: +tr.n, target: tr.target === '' || tr.target == null ? null : +tr.target, feeRate: rate, secRate: sec, rate, sec };
   }
 
   // 증권사 방식 수수료: 그날 매수(또는 매도) 체결금액 합계에 수수료율을 곱해 센트 미만 버림,
@@ -61,118 +61,30 @@
     return rows;
   }
 
-  // 종가(와 고가)로 규칙상 체결됐을 내역을 추정한다. 입력 칸 기본값용. 백테스트 엔진의 체결 가정과 같다.
+  // 종가(와 고가)로 규칙상 체결됐을 내역을 추정한다. 입력 칸 기본값용. 규칙(rules.js judgeFills)을 그대로 쓴다.
   function autoJudge(o, st, close, high, feeRate) {
-    const C = +close, fills = [];
-    if (!(C > 0)) return fills;
-    let shares = st.shares, soldLoc = false;
-    if (o.limitSell && o.limitSell[1] > 0 && high != null && high >= o.limitSell[0]) {
-      const q = Math.min(o.limitSell[1], shares);
-      fills.push({ role: 'limitSell', qty: q, price: o.limitSell[0] }); shares -= q;
-    }
-    if (o.mocSell > 0 && shares > 0) {
-      const q = Math.min(o.mocSell, shares);
-      fills.push({ role: 'mocSell', qty: q, price: C }); shares -= q;
-    }
-    for (const [p, q0] of o.locSells) {
-      if (q0 > 0 && shares > 0 && C >= p) {
-        const q = Math.min(q0, shares);
-        fills.push({ role: o.kind === 'REV' ? 'revSell' : 'quarterSell', qty: q, price: C }); shares -= q; soldLoc = true;
-      }
-    }
-    if (soldLoc || o.kind === 'REV_FIRST' || o.kind === 'REV_EXHAUST') return fills;
-    const buys = [];
-    if (o.kind === 'FIRST') {
-      const q = Math.floor(o.amt / C);
-      if (q > 0) buys.push({ role: 'first', qty: q, price: C });
-    } else {
-      o.buys.forEach(([p, q], k) => {
-        if (q > 0 && C <= p) buys.push({ role: o.kind === 'REV' ? 'revBuy' : k === 0 ? 'starBuy' : 'avgBuy', qty: q, price: C });
-      });
-      if (o.tierAmt > 0 && C <= o.tierAmt / (o.tierBase + 1)) {
-        const q = Math.floor(o.tierAmt / C) - o.tierBase;
-        if (q > 0) buys.push({ role: 'tierBuy', qty: q, price: C });
-      }
-    }
-    // 잔금보다 많이 살 수는 없다(뒤쪽 주문부터 줄인다)
-    let cash = st.cash;
-    for (const f of fills) cash += f.qty * f.price; // 엔진과 같이: 매도 대금은 수수료 정산 전 금액으로 매수 한도 계산
-    let room = Math.floor(cash / (C * (1 + feeRate)));
-    const out = [];
-    for (const b of buys) { const q = Math.max(0, Math.min(b.qty, room)); room -= q; if (q > 0) out.push(Object.assign({}, b, { qty: q })); }
-    return fills.concat(out);
+    const C = +close;
+    if (!(C > 0)) return [];
+    return RU.judgeFills(st, o, { feeRate }, C, high).filter((f) => f.qty > 0);
   }
 
-  // 하루치 체결을 상태(st)에 반영한다. T 변화 규칙은 engine.js run()과 같다.
+  // 하루치 체결을 상태(st)에 반영한다. 계산은 규칙(rules.js applyDay)을 기록장 방식(strict: false)으로 쓴다:
+  // 모르는 역할은 건너뛰고, 보유보다 많은 매도는 보유 수량으로 줄인다. 여기서는 화면용 손익·이벤트 문장만 만든다.
   // feeOverride: { buy, sell } 그날 실제 수수료를 직접 넣은 경우(비우면 계산값)
   function applyDay(st, o, fills, close, cfg, feeOverride) {
-    const n = cfg.n, tgt = E.targetPct(cfg);
+    const avgBefore = st.avg;
+    const res = RU.applyDay(st, o, cfg, fills, close, { strict: false, feeOverride });
     const events = [];
-    let realized = 0, soldLimit = false, soldLoc = false, soldMoc = false, soldAny = false, stratBought = 0, tInc = 0;
-    let sellGross = 0, buyGross = 0;
-    const sells = fills.filter((f) => ROLES[f.role] && ROLES[f.role].side === 'sell' && f.qty > 0)
-      .sort((a, b) => SELL_ORDER.indexOf(a.role) - SELL_ORDER.indexOf(b.role));
-    const outFills = [];
-    for (const f of sells) {
-      const q = Math.min(+f.qty, st.shares);
-      if (q <= 0) continue;
-      const gross = q * f.price;
-      sellGross += gross;
-      st.cash += gross;
-      const pnl = q * (f.price - st.avg); // 수수료 전 손익. 수수료는 아래에서 그날 합계로 뺀다
-      st.shares -= q;
-      if (st.shares === 0) st.avg = 0;
-      realized += pnl; soldAny = true;
-      if (f.role === 'limitSell') soldLimit = true;
-      else if (f.role === 'quarterSell' || f.role === 'revSell') soldLoc = true;
-      else if (f.role === 'mocSell') soldMoc = true;
-      outFills.push({ role: f.role, qty: q, price: +f.price, pnl });
-    }
-    for (const f of fills) {
-      const R = ROLES[f.role];
-      if (!R || R.side !== 'buy' || !(f.qty > 0)) continue;
-      const q = +f.qty, cost = q * f.price;
-      buyGross += cost;
-      st.avg = (st.avg * st.shares + cost) / (st.shares + q); // 평단 = 체결가 × 수량만(수수료 제외)
-      st.shares += q;
-      st.cash -= cost;
-      if (R.strat) stratBought += q;
-      if (f.role === 'starBuy') tInc += o.kind === 'FRONT' ? 0.5 : 1;
-      if (f.role === 'avgBuy') tInc += 0.5;
-      outFills.push({ role: f.role, qty: q, price: +f.price, pnl: 0 });
-    }
-    const ov = feeOverride || {};
-    const has = (v) => v != null && v !== '' && !isNaN(v);
-    const feeSell = has(ov.sell) ? +ov.sell : dayFee(sellGross, 'sell', cfg.rate, cfg.sec);
-    const feeBuy = has(ov.buy) ? +ov.buy : dayFee(buyGross, 'buy', cfg.rate, cfg.sec);
-    st.cash -= feeSell + feeBuy; // 잔금 = 정산금액 기준
-    realized -= feeSell + feeBuy; // 실현손익(세후): 그날 매수·매도 수수료를 모두 비용으로
-    let cycleStart = false;
-    if (o.kind === 'FIRST') {
-      if (stratBought > 0) { st.T = 1; st.mode = 'NORMAL'; cycleStart = true; events.push('사이클 시작'); }
-    } else if (o.kind === 'FRONT' || o.kind === 'BACK') {
-      if (stratBought > 0 && tInc === 0) tInc = 1;
-      if (soldLimit) st.T = st.T * 0.25 + tInc;
-      else if (soldLoc) st.T = st.T * 0.75 + tInc;
-      else st.T += tInc;
-    } else {
-      if (soldMoc || soldLoc) st.T *= (1 - 2 / n);
-      if (stratBought > 0) st.T += (n - st.T) * 0.25;
-      if (o.kind === 'REV_FIRST') st.revFirst = false;
-    }
-    let cycleEnd = false;
-    if (st.shares === 0 && o.kind !== 'FIRST' && soldAny) {
-      cycleEnd = true;
-      st.T = 0; st.mode = 'NORMAL'; st.revFirst = false;
-      events.push('사이클 종료');
-    } else if (st.shares > 0 && close > 0) {
-      if (st.mode === 'NORMAL' && st.T > n - 1) { st.mode = 'REVERSE'; st.revFirst = true; events.push('리버스 진입'); }
-      else if (st.mode === 'REVERSE' && close > st.avg * (1 - tgt / 100)) {
-        if (st.T > n - 1) events.push('리버스 종료조건 충족, T>n-1로 유지');
-        else { st.mode = 'NORMAL'; events.push('리버스 종료 → 일반모드'); }
-      }
-    }
-    return { realized, events, fills: outFills, cycleStart, cycleEnd, feeBuy, feeSell, buyGross, sellGross };
+    if (res.cycleStart) events.push('사이클 시작');
+    if (res.cycleEnd) events.push('사이클 종료');
+    else if (res.reverseEntry) events.push('리버스 진입');
+    else if (res.blockedExit) events.push('리버스 종료조건 충족, T>n-1로 유지');
+    else if (res.reverseExit) events.push('리버스 종료 → 일반모드');
+    // 매도 손익 = 수수료 전(수수료는 그날 합계로 realized에서 뺀다). 매도는 평단을 바꾸지 않으므로 그날 아침 평단 기준
+    const outFills = res.fills.map((f) => ({ role: f.role, qty: f.qty, price: f.price,
+      pnl: ROLES[f.role].side === 'sell' ? f.qty * (f.price - avgBefore) : 0 }));
+    return { realized: res.realized, events, fills: outFills, cycleStart: res.cycleStart, cycleEnd: res.cycleEnd,
+      feeBuy: res.feeBuy, feeSell: res.feeSell, buyGross: res.grossBuy, sellGross: res.grossSell };
   }
 
   function addDays(d, k) { const t = new Date(d + 'T00:00:00Z'); t.setUTCDate(t.getUTCDate() + k); return t.toISOString().slice(0, 10); }
@@ -238,7 +150,7 @@
       }
       const close = rec && rec.close > 0 ? +rec.close : b ? b.close : null;
       const prevClose = closes.length ? closes[closes.length - 1] : close;
-      const tick = prevClose >= 2 ? 0.01 : 0;
+      const tick = RU.orderTick(cfg, prevClose);
       const sma5 = closes.length ? closes.reduce((a, c) => a + c, 0) / closes.length : prevClose;
       const before = Object.assign({}, st);
       const o = E.makeOrders(st, cfg, tick, sma5, st.cash);
@@ -285,7 +197,7 @@
       if (nextState.shares) { nextState.shares = Math.floor(nextState.shares * nb.split + 1e-9); nextState.avg /= nb.split; }
     }
     const lastClose = closesN.length ? closesN[closesN.length - 1] : null;
-    const tickN = lastClose >= 2 ? 0.01 : 0;
+    const tickN = RU.orderTick(cfg, lastClose);
     const sma5 = closesN.length ? closesN.reduce((a, c) => a + c, 0) / closesN.length : lastClose;
     const nextOrders = E.makeOrders(nextState, cfg, tickN, sma5, nextState.cash);
     const lastBar = bars[bars.length - 1];

@@ -2,8 +2,8 @@
 
     python replay_tracker.py <기록장 내보내기.json> [--ticker SOXL] [--no-js]
 
-- 상태 갱신은 엔진의 apply_day(mubae/engine.py)를 그대로 쓴다. 일반모드·리버스·사이클 종료 모두 엔진과 같은 규칙.
-- 날마다 보유·평단·잔금·T·모드를 기록장 계산부(app/tracker-core.js, Edge 헤드리스로 실행)의 값과 비교한다.
+- 상태 갱신은 규칙 파일의 apply_day(mubae/rules.py)를 그대로 쓴다. 일반모드·리버스·사이클 종료 모두 엔진과 같은 규칙.
+- 날마다 보유·평단·잔금·T·모드를 기록장 계산부(app/tracker-core.js, 헤드리스 Edge/Chrome으로 실행)의 값과 비교한다.
 - 그날 가격으로 엔진이 가정한 체결(judge_fills)과 실제 체결 수량도 나란히 보여 준다(다르면 '가정≠실제').
 - 규칙으로 처리할 수 없는 기록(주문표에 없는 체결 역할, 보유보다 많은 매도 등)을 만나면 그 종목은 멈추고 오류를 낸다.
 - 가격은 기록장 앱이 쓰는 것과 같은, 사이트에 배포된 가격(GitHub Actions가 매일 갱신)을 받아 쓴다.
@@ -14,12 +14,8 @@ from __future__ import annotations
 
 import argparse
 import csv
-import html
 import json
-import re
-import subprocess
 import sys
-import tempfile
 import urllib.request
 from pathlib import Path
 
@@ -27,8 +23,9 @@ from mubae.data import Bar
 from mubae.engine import (BUY_ROLES, NORMAL, REVERSE, SELL_ROLES, Config, Fill, State, apply_day, judge_fills,
                           make_orders)
 
+from headless import find_browser, run_page
+
 ROOT = Path(__file__).resolve().parent
-EDGE = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
 TOL = {"cash": 0.005, "avg": 1e-6, "T": 1e-9}
 SITE_DATA = "https://esher14.github.io/mumae-v4-backtester/data"  # 기록장 앱이 읽는 가격
 
@@ -147,11 +144,12 @@ def replay_py(tr: dict, bars: list[Bar]):
 
 def replay_js(export: dict, csvs: dict[str, str]) -> list | None:
     """기록장 계산부(tracker-core.js)로 같은 내보내기·같은 가격(csvs: 티커→CSV 텍스트)을 재계산한 날짜별 상태.
-    Edge가 없으면 None."""
-    if not Path(EDGE).exists():
+    헤드리스 브라우저(Edge/Chrome)가 없으면 None."""
+    if find_browser() is None:
         return None
     js = lambda x: json.dumps(x, ensure_ascii=False).replace("</", "<\\/")  # noqa: E731
     page = f"""<!doctype html><meta charset="utf-8"><pre id="out">pending</pre>
+<script>{(ROOT / "app" / "rules.js").read_text(encoding="utf-8")}</script>
 <script>{(ROOT / "app" / "engine.js").read_text(encoding="utf-8")}</script>
 <script>{(ROOT / "app" / "tracker-core.js").read_text(encoding="utf-8")}</script>
 <script>
@@ -165,13 +163,7 @@ try {{
   document.getElementById('out').textContent = JSON.stringify(out);
 }} catch (e) {{ document.getElementById('out').textContent = 'ERROR ' + e.stack; }}
 </script>"""
-    with tempfile.TemporaryDirectory() as td:
-        p = Path(td) / "t.html"
-        p.write_text(page, encoding="utf-8")
-        out = subprocess.run([EDGE, "--headless", "--disable-gpu", f"--user-data-dir={td}\\prof", "--dump-dom",
-                              p.as_uri()], capture_output=True, text=True, encoding="utf-8", timeout=180).stdout
-    m = re.search(r'<pre id="out">(.*?)</pre>', out, re.S)
-    txt = html.unescape(m.group(1)) if m else out[:500]
+    txt = run_page(page)
     if not txt.startswith("["):
         raise RuntimeError("기록장 계산부 실행 실패: " + txt[:500])
     return json.loads(txt)
@@ -215,7 +207,7 @@ def main():
         print(f"{t} 가격: {src}, 마지막 {bars[t][-1].date}")
     js_all = None if a.no_js else replay_js(export, csvs)
     if js_all is None and not a.no_js:
-        print("(Edge를 찾지 못해 기록장 계산부 대조는 생략)")
+        print("(헤드리스 브라우저를 찾지 못해 기록장 계산부 대조는 생략)")
 
     problems = 0
     for ti, tr in enumerate(trackers):

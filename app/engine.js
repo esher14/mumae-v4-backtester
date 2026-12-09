@@ -1,9 +1,11 @@
-/* 무한매수법 V4.0 백테스트 엔진 (브라우저용). mubae/engine.py 를 그대로 옮긴 것.
- * 확정된 해석은 engine.py 머리말과 같다. 결과가 Python 엔진과 같은지 test_js_engine.py 로 검증한다. */
+/* 무한매수법 V4.0 백테스트 엔진 (브라우저용): 규칙(rules.js)을 날짜순으로 돌리고 통계를 낸다. 주문표 문장(orderLines)·CSV 읽기도 여기.
+ * 계산 규칙은 모두 rules.js에 있다(mubae/rules.py와 같음). 이 파일을 고쳐도 규칙은 바뀌지 않는다.
+ * 페이지에서 rules.js를 먼저 불러야 한다. 결과가 Python 엔진과 같은지 test_js_engine.py로 검증한다. */
 (function (root) {
   'use strict';
-  const DEFAULT_TARGET = { TQQQ: 15, SOXL: 20 };
-  const NORMAL = 'NORMAL', REVERSE = 'REVERSE';
+  const R = root.MubaeRules;
+  if (!R) throw new Error('rules.js를 engine.js보다 먼저 불러야 합니다');
+  const { NORMAL, REVERSE, targetPct, tierPrice, orderTick, makeOrders, judgeFills, applyDay } = R;
 
   function parseCSV(text) {
     const lines = text.trim().split(/\r?\n/);
@@ -16,63 +18,6 @@
       out.push({ date: c[iD], open: +c[iO], high: +c[iH], low: +c[iL], close: +c[iC], split: +c[iS] || 1 });
     }
     return out;
-  }
-
-  function targetPct(cfg) {
-    if (cfg.target != null && cfg.target !== '' && !isNaN(cfg.target)) return +cfg.target;
-    return DEFAULT_TARGET[String(cfg.ticker).toUpperCase()] ?? 15;
-  }
-  function starPct(cfg, T) { const t = targetPct(cfg); return t - t / (cfg.n / 2) * T; }
-  // 증권사 정산 방식 수수료: 합계 × 수수료율 센트 미만 버림 + (매도) 합계 × 제세금율 센트 미만 올림
-  function dayFee(gross, side, rate, sec) {
-    if (!(gross > 0)) return 0;
-    const baseC = Math.floor(gross * rate * 100 + 1e-7);
-    const taxC = side === 'sell' && sec > 0 ? Math.ceil(gross * sec * 100 - 1e-7) : 0;
-    return (baseC + taxC) / 100;
-  }
-  // 센트 미만 내림(부동소수 오차 보정 포함)
-  function floorCent(x) { return Math.floor(x * 100 + 1e-7) / 100; }
-  // 추가 1주 LOC(사다리) k번째 주문 가격. 판정은 '종가 <= tierAmt/(tierBase+k)'이고 종가는 센트 단위라
-  // 센트 내림 가격이 판정과 정확히 같다(반올림하면 판정보다 비싼 가격에 1주가 더 체결될 수 있다).
-  function tierPrice(o, k) { return floorCent(o.tierAmt / (o.tierBase + k)); }
-  function rnd(x, tick) { return tick > 0 ? Math.round(x * 100) / 100 : Math.round(x * 10000) / 10000; }
-
-  function makeOrders(st, cfg, tick, sma5, capital) {
-    const n = cfg.n, half = n / 2, tgt = targetPct(cfg);
-    if (st.shares === 0) {
-      const amt = capital / n;
-      return { kind: 'FIRST', amt, buys: [], tierAmt: amt, tierBase: 0, locSells: [], mocSell: 0, limitSell: null };
-    }
-    if (st.mode === NORMAL) {
-      const P = starPct(cfg, st.T);
-      const star = rnd(st.avg * (1 + P / 100), tick);
-      const amt = st.cash / Math.max(n - st.T, 1e-9);
-      const q4 = Math.floor(st.shares / 4);
-      const o = { kind: st.T < half ? 'FRONT' : 'BACK', amt, starPct: P, star, buys: [], tierAmt: amt, tierBase: 0,
-        locSells: [[star, q4, '쿼터매도']], mocSell: 0, limitSell: [rnd(st.avg * (1 + tgt / 100), tick), st.shares - q4] };
-      const pA = Math.max(star - tick, 0.0001);
-      if (st.T < half) {
-        const qA = Math.floor(amt * 0.5 / pA);
-        const pB = rnd(st.avg, tick);
-        const qB = Math.max(0, Math.floor(amt / pB) - qA);
-        o.buys = [[pA, qA, 0.5, '별지점'], [pB, qB, 0.5, '평단']];
-        o.tierBase = qA + qB;
-      } else {
-        const qA = Math.floor(amt / pA);
-        o.buys = [[pA, qA, 1.0, '별지점']];
-        o.tierBase = qA;
-      }
-      return o;
-    }
-    const qSell = Math.floor(st.shares / half);
-    if (st.revFirst) return { kind: 'REV_FIRST', amt: 0, buys: [], tierAmt: 0, tierBase: 0, locSells: [], mocSell: qSell, limitSell: null };
-    const star = rnd(sma5, tick);
-    const amt = st.cash / 4;
-    const pB = Math.max(star - tick, 0.0001);
-    const qB = Math.floor(amt / pB);
-    if (qB <= 0) return { kind: 'REV_EXHAUST', amt, star, buys: [], tierAmt: 0, tierBase: 0, locSells: [], mocSell: qSell, limitSell: null };
-    return { kind: 'REV', amt, star, buys: [[pB, qB, null, '별지점']], tierAmt: amt, tierBase: qB,
-      locSells: [[star, qSell, '별지점 매도']], mocSell: 0, limitSell: null };
   }
 
   function orderLines(o, nTiers = 5) {
@@ -93,11 +38,41 @@
     return out;
   }
 
+  // 백테스트 화면용 체결 표시(종류·라벨·손익)와 이벤트 문장. 계산은 applyDay 결과를 그대로 쓴다.
+  function dayDisplay(o, judged, res, avgBefore, C) {
+    const events = [], fills = [];
+    for (const f of res.fills) {
+      if (!R.SELL_ROLES.includes(f.role)) continue;
+      const pnl = f.qty * (f.price - avgBefore);
+      if (f.role === 'limitSell') {
+        events.push(`지정가매도 ${f.qty}주 @${f.price.toFixed(2)}`);
+        fills.push({ side: 'sell', type: '지정가', label: '목표가', qty: f.qty, price: f.price, pnl });
+      } else if (f.role === 'mocSell') {
+        events.push(`MOC매도 ${f.qty}주 @${f.price.toFixed(2)}`);
+        fills.push({ side: 'sell', type: 'MOC', label: o.kind === 'REV_FIRST' ? '리버스 1일차' : '소진', qty: f.qty, price: f.price, pnl });
+      } else {
+        const lab = o.locSells[0][2];
+        events.push(`LOC매도(${lab}) ${f.qty}주 @${f.price.toFixed(2)}`);
+        fills.push({ side: 'sell', type: 'LOC', label: lab, qty: f.qty, price: f.price, pnl });
+      }
+    }
+    if (res.bought > 0) {
+      events.push(`LOC매수 ${res.bought}주 @${C.toFixed(2)}`);
+      // 체결된 본 주문(잔금 한도로 0주가 된 것 포함)의 T 증가분으로 라벨을 고른다
+      let tInc = 0;
+      o.buys.forEach(([p, q, inc]) => { if (q > 0 && C <= p) tInc += inc || 0; });
+      const lab = o.kind === 'FIRST' ? '첫 매수' : o.kind === 'REV' ? '쿼터매수' : o.kind === 'BACK' ? '별지점'
+        : tInc >= 1 ? '별지점+평단' : '별지점(절반)';
+      fills.push({ side: 'buy', type: 'LOC', label: lab, qty: res.bought, price: C, pnl: 0 });
+    }
+    if (res.cycleStart) events.push('사이클 시작');
+    return { events, fills };
+  }
+
   function run(cfgIn, bars) {
     const cfg = Object.assign({ ticker: 'TQQQ', n: 20, target: null, principal: 20000, start: null, end: null,
       compound: true, feeRate: 0, secRate: 0, tick: 0.01, tickExemptBelow: 2.0 }, cfgIn);
-    const n = cfg.n, tgt = targetPct(cfg), fee = cfg.feeRate, sec = cfg.secRate;
-    let gB = 0, gS = 0; // 그날 매수·매도 체결금액 합계
+    const n = cfg.n, tgt = targetPct(cfg);
     let iStart = -1, iEnd = -1;
     for (let i = 0; i < bars.length; i++) {
       const d = bars[i].date;
@@ -114,24 +89,6 @@
     const cnt = { reverseEntries: 0, blockedExits: 0, exhaustMoc: 0, reverseDays: 0, tickExemptDays: 0 };
     let maxT = 0;
 
-    function buy(q, price) {
-      const cost = q * price;
-      st.avg = (st.avg * st.shares + cost) / (st.shares + q);
-      st.shares += q;
-      st.cash -= cost; // 수수료는 그날 합계로 따로 뺀다
-      gB += cost;
-    }
-    function sell(q, price) {
-      q = Math.min(q, st.shares);
-      const gross = q * price;
-      st.cash += gross;
-      gS += gross;
-      const pnl = q * (price - st.avg);
-      st.shares -= q;
-      if (st.shares === 0) st.avg = 0;
-      return pnl;
-    }
-
     for (let i = Math.max(0, iStart - 5); i <= iEnd; i++) {
       const b = bars[i];
       if (b.split !== 1) {
@@ -142,91 +99,37 @@
       if (i < iStart) { closes.push(b.close); if (closes.length > 5) closes.shift(); continue; }
 
       const prevClose = closes.length ? closes[closes.length - 1] : b.open;
-      const tick = prevClose >= cfg.tickExemptBelow ? cfg.tick : 0;
+      const tick = orderTick(cfg, prevClose);
       if (tick === 0) cnt.tickExemptDays++;
       const sma5 = closes.length ? closes.reduce((a, c) => a + c, 0) / closes.length : prevClose;
       const capital = st.cash;
       const o = makeOrders(st, cfg, tick, sma5, capital);
       const modeBefore = st.mode, Tbefore = st.T;
       const C = b.close;
-      const events = [], fills = [];
       const avgBefore = st.avg, sharesBefore = st.shares, cashBefore = st.cash;
-      let realized = 0, soldLimit = false, soldLoc = false, soldMoc = false;
-      gB = 0; gS = 0;
 
-      if (o.limitSell && o.limitSell[1] > 0 && b.high >= o.limitSell[0]) {
-        const [p, q] = o.limitSell;
-        const pnl = sell(q, p);
-        realized += pnl; soldLimit = true; events.push(`지정가매도 ${q}주 @${p.toFixed(2)}`);
-        fills.push({ side: 'sell', type: '지정가', label: '목표가', qty: q, price: p, pnl });
-      }
-      if (o.mocSell > 0 && st.shares > 0) {
-        const q = Math.min(o.mocSell, st.shares);
-        const pnl = sell(q, C);
-        realized += pnl; soldMoc = true; events.push(`MOC매도 ${q}주 @${C.toFixed(2)}`);
-        fills.push({ side: 'sell', type: 'MOC', label: o.kind === 'REV_FIRST' ? '리버스 1일차' : '소진', qty: q, price: C, pnl });
-      }
-      for (const [p, q0, lab] of o.locSells) {
-        if (q0 > 0 && st.shares > 0 && C >= p) {
-          const q = Math.min(q0, st.shares);
-          const pnl = sell(q, C);
-          realized += pnl; soldLoc = true; events.push(`LOC매도(${lab}) ${q}주 @${C.toFixed(2)}`);
-          fills.push({ side: 'sell', type: 'LOC', label: lab, qty: q, price: C, pnl });
-        }
-      }
-      let bought = 0, tInc = 0;
-      if (!soldLoc && o.kind !== 'REV_FIRST' && o.kind !== 'REV_EXHAUST') {
-        for (const [p, q, inc] of o.buys) if (q > 0 && C <= p) { bought += q; tInc += inc || 0; }
-        if (o.tierAmt > 0 && C <= o.tierAmt / (o.tierBase + 1)) bought += Math.floor(o.tierAmt / C) - o.tierBase;
-        const affordable = C > 0 ? Math.floor(st.cash / (C * (1 + fee))) : 0;
-        bought = Math.max(0, Math.min(bought, affordable));
-        if (bought > 0) {
-          buy(bought, C); events.push(`LOC매수 ${bought}주 @${C.toFixed(2)}`);
-          const lab = o.kind === 'FIRST' ? '첫 매수' : o.kind === 'REV' ? '쿼터매수' : o.kind === 'BACK' ? '별지점'
-            : tInc >= 1 ? '별지점+평단' : '별지점(절반)';
-          fills.push({ side: 'buy', type: 'LOC', label: lab, qty: bought, price: C, pnl: 0 });
-        }
-      }
-      // 그날 매수·매도별 합계로 수수료 정산(평단 제외, 잔금·실현손익에 반영)
-      const feeBuy = dayFee(gB, 'buy', fee, sec), feeSell = dayFee(gS, 'sell', fee, sec);
-      st.cash -= feeBuy + feeSell;
-      realized -= feeBuy + feeSell;
+      // 체결 가정 → 상태 반영(매도·매수·수수료·T·모드·사이클 종료). 규칙은 모두 rules.js
+      const judged = judgeFills(st, o, cfg, C, b.high);
+      const res = applyDay(st, o, cfg, judged, C);
+      const { events, fills } = dayDisplay(o, judged, res, avgBefore, C);
+      const realized = res.realized, feeBuy = res.feeBuy, feeSell = res.feeSell;
 
-      if (o.kind === 'FIRST') {
-        if (bought > 0) {
-          st.T = 1; st.mode = NORMAL;
-          cyc = { start: b.date, startIdx: daily.length, startCapital: capital, maxT: 1, reverseEntries: 0, days: 0, peak: capital, mdd: 0, lowRet: 0 };
-          events.push('사이클 시작');
-        }
-      } else if (o.kind === 'FRONT' || o.kind === 'BACK') {
-        if (bought > 0 && tInc === 0) tInc = 1;
-        if (soldLimit) st.T = st.T * 0.25 + tInc;
-        else if (soldLoc) st.T = st.T * 0.75;
-        else st.T += tInc;
-      } else {
-        if (soldMoc || soldLoc) st.T *= (1 - 2 / n);
-        if (bought > 0) st.T += (n - st.T) * 0.25;
-        if (o.kind === 'REV_EXHAUST') cnt.exhaustMoc++;
-        if (o.kind === 'REV_FIRST') st.revFirst = false;
-      }
-
-      const cycleEnd = st.shares === 0 && o.kind !== 'FIRST' && (soldLimit || soldLoc || soldMoc);
+      if (res.cycleStart) cyc = { start: b.date, startIdx: daily.length, startCapital: capital, maxT: 1, reverseEntries: 0, days: 0, peak: capital, mdd: 0, lowRet: 0 };
+      if (o.kind === 'REV_EXHAUST') cnt.exhaustMoc++;
       let endedCycle = null;
-      if (cycleEnd) {
+      if (res.cycleEnd) {
         cyc.days += 1;
         Object.assign(cyc, { end: b.date, endIdx: daily.length, endCash: st.cash, profit: st.cash - cyc.startCapital,
           retPct: (st.cash / cyc.startCapital - 1) * 100, finalT: Tbefore });
         cycles.push(cyc); endedCycle = cyc; cyc = null;
-        st.T = 0; st.mode = NORMAL; st.revFirst = false;
         if (!cfg.compound && st.cash > cfg.principal) { withdrawn += st.cash - cfg.principal; st.cash = cfg.principal; }
         events.push('사이클 종료');
-      } else if (st.shares > 0) {
-        if (st.mode === NORMAL && st.T > n - 1) {
-          st.mode = REVERSE; st.revFirst = true; cnt.reverseEntries++; cyc.reverseEntries++; events.push('리버스 진입');
-        } else if (st.mode === REVERSE && C > st.avg * (1 - tgt / 100)) {
-          if (st.T > n - 1) { cnt.blockedExits++; events.push('리버스 종료조건 충족, T>n-1로 유지'); }
-          else { st.mode = NORMAL; events.push('리버스 종료 → 일반모드'); }
-        }
+      } else if (res.reverseEntry) {
+        cnt.reverseEntries++; cyc.reverseEntries++; events.push('리버스 진입');
+      } else if (res.blockedExit) {
+        cnt.blockedExits++; events.push('리버스 종료조건 충족, T>n-1로 유지');
+      } else if (res.reverseExit) {
+        events.push('리버스 종료 → 일반모드');
       }
 
       if (modeBefore === REVERSE) cnt.reverseDays++;
@@ -263,11 +166,13 @@
       openCycle: cyc, openMode: cyc ? st.mode : null, openT: cyc ? st.T : null,
       openUnrealizedPct: cyc ? ((st.cash + st.shares * last.close) / cyc.startCapital - 1) * 100 : null,
     };
-    const tickN = last.close >= cfg.tickExemptBelow ? cfg.tick : 0;
+    const tickN = orderTick(cfg, last.close);
     const sma5 = closes.reduce((a, c) => a + c, 0) / closes.length;
     const nextOrders = makeOrders(st, cfg, tickN, sma5, st.cash);
     return { cfg, stats, cycles, daily, nextOrders, state: Object.assign({}, st) };
   }
 
-  root.MubaeEngine = { DEFAULT_TARGET, dayFee, parseCSV, targetPct, starPct, makeOrders, orderLines, run, floorCent, tierPrice };
+  // 예전 코드가 MubaeEngine.makeOrders 등 규칙 이름을 쓰므로 그대로 다시 내보낸다
+  root.MubaeEngine = { DEFAULT_TARGET: R.DEFAULT_TARGET, dayFee: R.dayFee, targetPct, starPct: R.starPct, makeOrders,
+    floorCent: R.floorCent, tierPrice, orderTick, judgeFills, applyDay, parseCSV, orderLines, run };
 })(typeof window !== 'undefined' ? window : globalThis);

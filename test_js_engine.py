@@ -1,18 +1,12 @@
-"""브라우저용 엔진(app/engine.js)이 Python 엔진(mubae/engine.py)과 같은 결과를 내는지 검증.
-Microsoft Edge 헤드리스로 JS를 실행한다.  실행: python test_js_engine.py
+"""브라우저용 엔진(app/rules.js + app/engine.js)이 Python 엔진(mubae/rules.py + engine.py)과 같은 결과를 내는지 검증.
+헤드리스 Edge/Chrome으로 JS를 실행한다. 가격은 저장소 app/data(고정 사본)라 어디서 돌려도 같은 결과.
+실행: python test_js_engine.py
 """
-import html
 import json
-import re
-import subprocess
-import tempfile
-from pathlib import Path
 
-from mubae import data
+from headless import run_page
 from mubae.engine import Config, run
-
-ROOT = Path(__file__).resolve().parent
-EDGE = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+from replay_tracker import load_bars, price_csv
 
 CASES = [
     dict(ticker="TQQQ", n=20, target=None, start="2011-01-03", compound=True, fee=0.0),
@@ -24,22 +18,25 @@ CASES = [
 ]
 
 
-def py_result(c):
+def py_result(c, bars):
     cfg = Config(ticker=c["ticker"], n=c["n"], target=c["target"], principal=20000, start=c["start"],
                  end=c.get("end"), compound=c["compound"], fee_rate=c["fee"], sec_rate=c.get("sec", 0.0))
-    r = run(cfg, data.load(c["ticker"]))
+    r = run(cfg, bars)
     return {"final": round(r.stats["final_equity"], 2), "mdd": round(r.stats["mdd_pct"], 2),
             "cycles": r.stats["cycles"], "rev": r.stats["reverse_entries"], "blocked": r.stats["blocked_exits"],
             "ends": [cy["end"] for cy in r.cycles], "lastT": round(r.daily[-1]["T"], 6)}
 
 
 def main():
-    csv = {t: (ROOT / "data" / f"{t}.csv").read_text(encoding="utf-8") for t in ("TQQQ", "SOXL")}
-    engine = (ROOT / "app" / "engine.js").read_text(encoding="utf-8")
+    from pathlib import Path
+    root = Path(__file__).resolve().parent
+    csv = {t: price_csv(t, offline=True)[0] for t in ("TQQQ", "SOXL")}
+    bars = {t: load_bars(t) for t in ("TQQQ", "SOXL")}
+    scripts = "\n".join(f"<script>{(root / 'app' / f).read_text(encoding='utf-8')}</script>" for f in ("rules.js", "engine.js"))
     js_cases = [{"ticker": c["ticker"], "n": c["n"], "target": c["target"], "principal": 20000, "start": c["start"],
                  "end": c.get("end"), "compound": c["compound"], "feeRate": c["fee"], "secRate": c.get("sec", 0.0)} for c in CASES]
     page = f"""<!doctype html><meta charset="utf-8"><pre id="out">pending</pre>
-<script>{engine}</script>
+{scripts}
 <script>
 const CSV = {json.dumps(csv)};
 const CASES = {json.dumps(js_cases)};
@@ -52,20 +49,14 @@ try {{
   document.getElementById('out').textContent = JSON.stringify(res);
 }} catch (e) {{ document.getElementById('out').textContent = 'ERROR ' + e.stack; }}
 </script>"""
-    with tempfile.TemporaryDirectory() as td:
-        p = Path(td) / "t.html"
-        p.write_text(page, encoding="utf-8")
-        out = subprocess.run([EDGE, "--headless", "--disable-gpu", f"--user-data-dir={td}\\prof", "--dump-dom",
-                              p.as_uri()], capture_output=True, text=True, encoding="utf-8", timeout=120).stdout
-    m = re.search(r'<pre id="out">(.*?)</pre>', out, re.S)
-    txt = html.unescape(m.group(1)) if m else out[:500]
+    txt = run_page(page)
     if not txt.startswith("["):
         print("JS 실행 실패:", txt)
         raise SystemExit(1)
     js = json.loads(txt)
     fails = 0
     for c, j in zip(CASES, js):
-        p = py_result(c)
+        p = py_result(c, bars[c["ticker"]])
         diff = {k: (p[k], j[k]) for k in p if (abs(p[k] - j[k]) > 0.011 if isinstance(p[k], float) else p[k] != j[k])}
         label = f"{c['ticker']} {c['n']}분할 목표{c['target']} {c['start']}~{c.get('end') or '끝'}"
         if diff:

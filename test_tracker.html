@@ -1,7 +1,7 @@
 <!doctype html><html><head><meta charset="utf-8"><title>기록장 계산 검증</title></head>
 <!-- 기록장(tracker-core.js)에 백테스트 엔진의 체결을 그대로 기록하면 엔진과 같은 T·보유·평단·잔금·모드가 나오는지 확인.
      저장소 루트에서 python -m http.server 후 브라우저로 /test_tracker.html 을 열면 결과가 표시된다(mismatches=0 이어야 함). --><body><pre id="out"></pre>
-<script src="app/engine.js"></script><script src="app/tracker-core.js"></script>
+<script src="app/rules.js"></script><script src="app/engine.js"></script><script src="app/tracker-core.js"></script>
 <script>
 (async function () {
   const E = MubaeEngine, TK = MubaeTracker, out = (t) => { document.getElementById('out').textContent += t + '\n'; };

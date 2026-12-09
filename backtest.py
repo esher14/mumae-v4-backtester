@@ -9,7 +9,7 @@ import csv
 from pathlib import Path
 
 from mubae import data
-from mubae.engine import Config, run
+from mubae.engine import Config, order_lines, run
 
 RESULTS = Path(__file__).resolve().parent / "results"
 
@@ -61,7 +61,7 @@ def main():
         print(f"진행 중 사이클: {s['open_mode']} T={s['open_T']} {s['open_days']}거래일째, 평가손익 {s['open_unrealized_pct']}%")
     if r.next_orders:
         print("\n[다음 거래일 주문표]")
-        for line in r.next_orders.lines():
+        for line in order_lines(r.next_orders):
             print("  " + line)
 
     RESULTS.mkdir(exist_ok=True)
