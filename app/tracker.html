@@ -194,6 +194,7 @@ details[open] > summary { margin-bottom: 10px; }
   <div class="sy-panel" id="sy-panel" hidden></div>
   <p class="notice" id="sy-need" hidden></p>
   <p class="notice" id="bk-nudge" hidden></p>
+  <p class="notice" id="price-stale" role="status" hidden></p>
   <p class="notice" id="store-warn" hidden>이 브라우저에서는 저장소를 쓸 수 없어 새로고침하면 기록이 사라집니다(사생활 보호 모드 등). 백업 파일 저장을 자주 해 주세요.</p>
 
   <nav class="tabs" id="tabs" aria-label="무매 목록"></nav>
@@ -433,7 +434,16 @@ details[open] > summary { margin-bottom: 10px; }
     return BARS[t];
   }
   fetch('data/meta.json', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)).then((m) => {
-    if (m) $('meta').textContent = `마지막 갱신 ${m.updated_at}`;
+    if (!m) return;
+    $('meta').textContent = `마지막 갱신 ${m.updated_at}`;
+    // 가격 갱신 지연 알림: 기록 중인 종목의 마지막 가격 날짜가 지금쯤 있어야 할 거래일보다 이르면 위에 표시
+    const want = TK.expectedLastClose(Date.now()), ld = m.last_date || {};
+    const late = [...new Set(DB.trackers.map((t) => t.ticker))].filter((t) => ld[t] && ld[t] < want);
+    if (!late.length) return;
+    const el = $('price-stale');
+    el.textContent = `가격 갱신이 늦어지고 있습니다: ${late.map((t) => `${t} 마지막 ${ld[t]}`).join(', ')} (${want} 종가가 아직 없음). `
+      + '잠시 후 새로고침하거나, 체결을 기록할 때 종가를 직접 넣어 주세요.';
+    el.hidden = false;
   }).catch(() => {});
 
   // ---------- 상태 ----------

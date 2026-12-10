@@ -118,6 +118,15 @@
     return x;
   }
 
+  // 지금 시각(ms) 기준으로 가격 데이터에 들어와 있어야 할 마지막 거래일.
+  // 거래일 D의 종가는 D+1일 00:30 UTC(한국 09:30)까지 들어온다고 본다(예약 갱신 06:40·08:17 KST + GitHub 지연 감안).
+  // 임시 휴장(국장일 등)은 모르므로 그런 날은 지연으로 잘못 알릴 수 있다.
+  function expectedLastClose(nowMs) {
+    let d = addDays(new Date(nowMs - 30 * 60000).toISOString().slice(0, 10), -1);
+    while ([0, 6].includes(new Date(d + 'T00:00:00Z').getUTCDay()) || isHoliday(d)) d = addDays(d, -1);
+    return d;
+  }
+
   // 기록 전체를 처음부터 다시 계산한다
   function replay(tr, bars) {
     const cfg = cfgOf(tr), n = cfg.n;
@@ -213,5 +222,5 @@
     return n * inv / (inv + Math.max(0, cash));
   }
 
-  root.MubaeTracker = { ROLES, cfgOf, dayFee, orderRows, autoJudge, applyDay, replay, estimateT, nextWeekday, addDays, isHoliday, nyseHolidays };
+  root.MubaeTracker = { ROLES, cfgOf, dayFee, orderRows, autoJudge, applyDay, replay, estimateT, nextWeekday, addDays, isHoliday, nyseHolidays, expectedLastClose };
 })(typeof window !== 'undefined' ? window : globalThis);
