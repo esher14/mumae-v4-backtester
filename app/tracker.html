@@ -100,6 +100,9 @@ input:focus-visible, select:focus-visible, button:focus-visible, textarea:focus-
 .statebar b { color: var(--ink); font-family: var(--font-num); font-weight: 500; }
 .tablewrap { overflow-x: auto; }
 .tablewrap.tall { max-height: 520px; overflow-y: auto; }
+tr.cyrow { cursor: pointer; }
+tr.cyrow:hover { background: var(--accent-soft); }
+tr.cyrow.sel { background: var(--rev); }
 table { border-collapse: collapse; width: 100%; font-size: 13px; }
 th, td { padding: 7px 10px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
 th { font-size: 12px; color: var(--muted); font-weight: 500; position: sticky; top: 0; background: var(--panel); z-index: 1; }
@@ -330,6 +333,7 @@ details[open] > summary { margin-bottom: 10px; }
       <div class="legend"><span><i class="sw"></i>종가</span><span><i class="sw avg"></i>평단</span><span><i class="sw star"></i>별지점</span><span><i class="tri buy"></i>매수</span><span><i class="tri sell"></i>매도</span></div>
       <div class="chart" id="a-cy"></div>
       <h3 style="margin-top:6px">사이클 기록</h3>
+      <p class="hint" style="margin-top:0">행을 누르면 위 그래프에 그 사이클의 흐름을 보여 줍니다.</p>
       <div class="tablewrap">
         <table><thead><tr><th>#</th><th class="l">시작일</th><th class="l">종료일</th><th>거래일</th><th>시작 금액</th><th>종료 금액</th><th>수익률</th><th>최대 T</th><th>리버스</th></tr></thead><tbody id="a-cycles"></tbody></table>
       </div>
@@ -570,6 +574,7 @@ details[open] > summary { margin-bottom: 10px; }
     const sbi = (k, v) => { const s = document.createElement('span'); s.append(k + ' '); const b = document.createElement('b'); b.textContent = v; s.append(b); sub.append(s); };
     sbi('종목', tr.ticker); sbi('분할', n + '분할'); sbi('목표', tgt + '%'); sbi('수수료', `${+tr.feeRate || 0}% · 매도 제세금 ${+tr.secRate || 0}%`);
     sbi('시작', tr.start.kind === 'mid' ? `${tr.start.asOf} 중간 진입` : `${tr.start.begin}`);
+    if (rp.openCycle) sbi(`사이클 시작 금액(${rp.openCycle.no}번째)`, fmtMoney(rp.openCycle.startCapital));
     sbi('마지막 기록', rp.lastDone || '없음');
     renderKpis(tr, rp);
     renderWarn(tr, rp);
@@ -954,16 +959,29 @@ details[open] > summary { margin-bottom: 10px; }
       ? `수익률은 원금 ${fmtMoney(base)} 대비입니다. 백테스트도 같은 수수료 방식으로 계산하지만 큰수 LOC 미반영, 추가 1주 주문 무제한 가정이라 실제와 몇 주씩 차이가 날 수 있습니다.`
       : `중간 진입은 시작 시점 매입금+잔금 ${fmtMoney(base)} 대비입니다. 중간 진입은 같은 조건의 백테스트를 만들 수 없어 비교를 생략합니다.`);
     drawEquity(days, bt, rp);
-    // 현재(또는 마지막) 사이클
-    let cyDays = [];
-    if (rp.openCycle) cyDays = rp.days.filter((d) => d.date >= rp.openCycle.start);
-    else if (rp.cycles.length) { const c = rp.cycles[rp.cycles.length - 1]; cyDays = rp.days.filter((d) => d.date >= c.start && d.date <= c.end); }
-    $('a-cy-title').textContent = rp.openCycle ? `현재 사이클(${rp.openCycle.no}번째) 흐름` : rp.cycles.length ? `마지막 사이클(${rp.cycles.length}번째) 흐름` : '사이클 흐름';
-    drawCycle(cyDays.filter((d) => d.close > 0));
+    // 사이클 흐름: 기본은 현재(없으면 마지막) 사이클, 사이클 표에서 행을 누르면 그 사이클
+    const all = rp.cycles.concat(rp.openCycle ? [rp.openCycle] : []);
+    const dflt = all.length ? all[all.length - 1].no : null;
+    // 다른 무매로 바꾸거나 새 사이클이 시작되면 기본(현재 사이클)으로 돌아간다
+    if (!S.cySel || S.cySel.tid !== S.cur || S.cySel.dflt !== dflt || !all.some((c) => c.no === S.cySel.no)) S.cySel = { tid: S.cur, dflt, no: dflt };
+    const showCycle = () => {
+      const c = all.find((x) => x.no === S.cySel.no);
+      const open = c && c === rp.openCycle;
+      const cyDays = !c ? [] : rp.days.filter((d) => d.date >= c.start && (open || d.date <= c.end));
+      $('a-cy-title').textContent = !c ? '사이클 흐름'
+        : open ? `현재 사이클(${c.no}번째) 흐름` : `${c.no}번째 사이클 흐름 (${c.start} ~ ${c.end})`;
+      drawCycle(cyDays.filter((d) => d.close > 0));
+      for (const row of $('a-cycles').rows) row.classList.toggle('sel', +row.dataset.no === S.cySel.no);
+    };
     // 사이클 표
     const ct = $('a-cycles'); ct.replaceChildren();
     const cyRow = (c, open) => {
       const row = ct.insertRow();
+      row.dataset.no = c.no; row.className = 'cyrow'; row.tabIndex = 0;
+      row.title = '누르면 이 사이클의 흐름 그래프를 봅니다';
+      const pick = () => { S.cySel = { tid: S.cur, dflt, no: c.no }; showCycle(); $('a-cy-title').scrollIntoView({ behavior: 'smooth', block: 'start' }); };
+      row.addEventListener('click', pick);
+      row.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } });
       const vals = [String(c.no), c.start, open ? '진행 중' : c.end, String(c.days), fmtMoney(c.startCapital)];
       vals.forEach((v, i) => { const td = row.insertCell(); td.textContent = v; if (i === 1 || i === 2) td.className = 'l'; });
       let endV, r;
@@ -973,11 +991,11 @@ details[open] > summary { margin-bottom: 10px; }
       const tdR = row.insertCell(); tdR.textContent = r != null ? fmtPct(r) : '—'; tdR.className = r != null ? cls(r) : '';
       row.insertCell().textContent = fmtT(c.maxT);
       row.insertCell().textContent = c.reverseEntries ? c.reverseEntries + '회' : '—';
-      if (open) row.style.background = 'var(--rev)';
     };
     rp.cycles.forEach((c) => cyRow(c, false));
     if (rp.openCycle) cyRow(rp.openCycle, true);
     if (!ct.childElementCount) { const row = ct.insertRow(); const td = row.insertCell(); td.colSpan = 9; td.className = 'l'; td.style.fontFamily = 'var(--font-ui)'; td.textContent = '아직 사이클이 없습니다'; }
+    showCycle();
     // 규칙과 다른 날
     const bm = new Map(S.bars.map((b) => [b.date, b]));
     const dev = [];
